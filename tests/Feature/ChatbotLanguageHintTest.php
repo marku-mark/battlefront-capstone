@@ -81,12 +81,13 @@ test('a helper connection failure preserves the normal response', function () {
         ->assertOk()->assertJsonPath('data.language', 'en');
 });
 
-test('the evaluator replays synthetic hints without calling the service', function () {
+test('the evaluator applies only allowlisted synthetic hints without calling the service', function (array $languages, string $language, ?string $hint) {
+    config(['ai_integration.language_hint.languages' => $languages]);
     Http::fake()->preventStrayRequests();
     $storage = $this->fakeIsolatedStorage('local');
     $storage->put('cases.json', json_encode([[
-        'id' => 'public-gpu', 'language' => 'ceb', 'messages' => ['Pila ni ang GPU?'],
-        'expected_turns' => [['turn' => 1, 'language' => 'ceb']],
+        'id' => 'public-gpu', 'language' => $language, 'messages' => ['Pila ni ang GPU?'],
+        'expected_turns' => [['turn' => 1, 'language' => $language]],
     ]], JSON_THROW_ON_ERROR));
     $storage->put('hints.json', json_encode([
         'model_version' => 'test-v1', 'hints' => ['pila ni ang' => 'ceb'],
@@ -98,19 +99,29 @@ test('the evaluator replays synthetic hints without calling the service', functi
     $report = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
     expect($report['language_hint_model'])->toBe('test-v1')
         ->and($report['language_hint_mode'])->toBe('replay')
+        ->and($report['language_hint_languages'])->toBe($languages)
+        ->and($report['results'][0]['turns'][0]['language_hint'])->toBe($hint)
         ->and($report['results'][0]['turns'][0]['language_hint_observation']['outcome'])->toBe('eligible')
         ->and($report['results'][0]['checks']['language'])->toBeTrue()
         ->and($report['results'][0]['checks']['language_turn_1'])->toBeTrue()
         ->and($report['results'][0]['checks']['intent_state'])->toBeNull()
-        ->and($report['results'][0]['turns'][0]['expected_language'])->toBe('ceb')
+        ->and($report['results'][0]['turns'][0]['expected_language'])->toBe($language)
         ->and(config('ai_integration.language_hint.replay'))->toBeNull();
     Http::assertNothingSent();
-});
+})->with([
+    [['ceb'], 'ceb', 'ceb'],
+    [['hil'], 'en', null],
+    [[], 'en', null],
+]);
 
 test('staging evaluation compares real hint transport modes independently of the provider', function (string $mode, bool $useHint, string $language, ?string $hint) {
     $this->app->instance('env', 'staging');
     config([
         'ai_integration.enabled' => true,
+        'ai_integration.typed_claims' => true,
+        'ai_integration.localization_enabled' => false,
+        'ai_integration.gemini.validation_enabled' => false,
+        'ai_integration.gemini.max_calls' => 2,
         'ai_integration.staging_evaluation_enabled' => true,
         'ai_integration.language_hint.mode' => $mode,
         'ai_integration.qdrant.enabled' => true,
@@ -134,6 +145,11 @@ test('staging evaluation compares real hint transport modes independently of the
     $turn = $report['results'][0]['turns'][0];
     expect($report['language_hint_mode'])->toBe($useHint ? $mode : 'off')
         ->and($report['language_hint_model'])->toBe($useHint ? 'test-v1' : null)
+        ->and($report['language_hint_languages'])->toBe(['ceb'])
+        ->and($report['configuration']['typed_claims'])->toBeTrue()
+        ->and($report['configuration']['localization_enabled'])->toBeFalse()
+        ->and($report['configuration']['gemini']['validation_enabled'])->toBeFalse()
+        ->and($report['configuration']['gemini']['max_calls'])->toBe(2)
         ->and($turn['language'])->toBe($language)
         ->and($turn['language_hint'])->toBe($hint)
         ->and($turn['language_hint_observation']['outcome'])->toBe($useHint ? 'accepted' : 'eligible')

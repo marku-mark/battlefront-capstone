@@ -4,6 +4,8 @@ use App\Ai\Agents\ChatbotEvidenceAgent;
 use App\Ai\Agents\ChatbotIntentAgent;
 use App\Ai\Agents\ChatbotResponseAgent;
 use App\Ai\Agents\ChatbotValidationAgent;
+use App\Models\Branch;
+use App\Models\ChatbotKnowledge;
 use App\Services\Chatbot\ChatbotConversation;
 use App\Services\Chatbot\ChatbotEvaluationMetrics;
 use App\Services\Chatbot\ChatbotFailureTrace;
@@ -428,13 +430,40 @@ test('diagnostics reports role readiness and configured limits without exposing 
         'ai_integration.gemini.response_key' => null,
         'ai_integration.gemini.validation_key' => 'review-secret-value',
         'ai_integration.gemini.project_budget_key' => 'private-budget-identity',
+        'ai_integration.language_hint.mode' => 'observe',
+        'ai_integration.language_hint.origin' => 'https://private-helper.test',
+        'ai_integration.language_hint.token' => 'helper-secret-value',
+        'ai_integration.language_hint.model_version' => 'helper-private-version',
+        'ai_integration.language_hint.languages' => ['hil', 'ceb', 'invalid-code'],
     ]);
 
     expect(Artisan::call('chatbot:diagnostics'))->toBe(0);
 
     expect(Artisan::output())->toContain('configured-model', 'unverified', 'missing', 'Local project limits', 'use deployment monitoring for this queue driver', 'Attempts', 'Thinking tokens')
-        ->not->toContain('scope-secret-value', 'review-secret-value', 'private-budget-identity');
+        ->toContain('Language helper (local configuration)', 'observe', 'complete', 'hil, ceb')
+        ->not->toContain('scope-secret-value', 'review-secret-value', 'private-budget-identity', 'private-helper.test', 'helper-secret-value', 'helper-private-version', 'invalid-code');
     Http::assertNothingSent();
+});
+
+test('evaluation fingerprints changes to branch and active chatbot knowledge', function () {
+    $branch = Branch::factory()->create(['is_published' => true]);
+    $entry = ChatbotKnowledge::factory()->create(['is_active' => true]);
+    $disk = $this->fakeIsolatedStorage('local');
+    $disk->put('fixture.json', json_encode([['id' => 'hello', 'language' => 'en', 'messages' => ['Hello']]], JSON_THROW_ON_ERROR));
+    $fingerprint = function () use ($disk): string {
+        expect(Artisan::call('chatbot:evaluate', ['--dataset' => $disk->path('fixture.json')]))->toBe(0);
+
+        return json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR)['catalog_fingerprint'];
+    };
+
+    $initial = $fingerprint();
+    $branch->update(['operating_hours' => 'Monday, 9 AM to 4 PM']);
+    $branchChanged = $fingerprint();
+    $entry->update(['response_template' => 'Revised fixture answer.']);
+    $knowledgeChanged = $fingerprint();
+
+    expect($branchChanged)->not->toBe($initial);
+    expect($knowledgeChanged)->not->toBe($branchChanged);
 });
 
 test('diagnostics counts the configured database queue and labels the total as application wide', function () {

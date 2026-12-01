@@ -31,7 +31,14 @@ class ChatbotLanguageHint
 
         return is_string($origin) && preg_match('~\Ahttps://[a-z0-9.-]+(?::[0-9]{1,5})?/?\z~i', $origin)
             && is_string($token) && $token !== ''
-            && is_string($version) && preg_match('/\A[A-Za-z0-9_.-]{1,64}\z/', $version);
+            && is_string($version) && preg_match('/\A[A-Za-z0-9_.-]{1,64}\z/', $version)
+            && $this->allowedLanguages() !== [];
+    }
+
+    /** @return list<string> */
+    public function allowedLanguages(): array
+    {
+        return array_values(array_intersect(ChatbotLanguage::LANGUAGES, config('ai_integration.language_hint.languages', [])));
     }
 
     /** @param array<string, mixed> $state */
@@ -78,7 +85,7 @@ class ChatbotLanguageHint
         if (is_array($replay)) {
             $hint = $replay[implode(' ', $markers)] ?? null;
 
-            return in_array($hint, ChatbotLanguage::LANGUAGES, true) ? $hint : null;
+            return in_array($hint, $this->allowedLanguages(), true) ? $hint : null;
         }
         if (! $live || ! $this->configured()) {
             return null;
@@ -104,7 +111,7 @@ class ChatbotLanguageHint
             && ($body['language'] === null || in_array($body['language'], ChatbotLanguage::LANGUAGES, true))
             && ($body['model_version'] ?? null) === $expectedVersion;
         $language = $valid ? $body['language'] : null;
-        $accepted = $language !== null && in_array($language, config('ai_integration.language_hint.languages', []), true);
+        $accepted = $language !== null && in_array($language, $this->allowedLanguages(), true);
         $observation = [
             'outcome' => ! $valid ? 'unavailable' : ($accepted ? 'accepted' : ($language === null ? 'abstained' : 'language_disabled')),
             'language' => $language,

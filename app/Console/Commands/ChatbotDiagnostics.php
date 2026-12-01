@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\CatalogProjection;
+use App\Services\Chatbot\ChatbotLanguageHint;
 use App\Services\Chatbot\Retrieval\EmbeddingFallback;
 use App\Services\Chatbot\Retrieval\QdrantClient;
 use App\Services\Chatbot\Retrieval\RetrievalFailure;
@@ -62,6 +63,13 @@ class ChatbotDiagnostics extends Command
             ['Maximum role calls per turn', max(1, min(3, (int) config('ai_integration.gemini.max_calls', 3)))],
             ['Embedding fallback indexes', count(app(EmbeddingFallback::class)->profiles())],
             ['Embedding fallback indexes ready', count(app(EmbeddingFallback::class)->profiles(readyOnly: true))],
+        ]);
+        $hint = app(ChatbotLanguageHint::class);
+        $hintMode = config('ai_integration.language_hint.mode');
+        $this->table(['Language helper (local configuration)', 'Value'], [
+            ['Mode', in_array($hintMode, ['off', 'observe', 'enabled'], true) ? $hintMode : 'invalid'],
+            ['Configuration', $hint->configured() ? 'complete' : 'incomplete'],
+            ['Allowed languages', implode(', ', $hint->allowedLanguages()) ?: 'none'],
         ]);
         $pending = CatalogProjection::query()->where(function ($query): void {
             $query->whereColumn('qdrant_revision', '<', 'revision')->orWhereColumn('neo4j_revision', '<', 'revision');

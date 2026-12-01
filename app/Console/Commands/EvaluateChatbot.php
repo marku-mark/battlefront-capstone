@@ -3,6 +3,8 @@
 namespace App\Console\Commands;
 
 use App\Ai\Agents\ChatbotUnderstandingAgent;
+use App\Models\Branch;
+use App\Models\ChatbotKnowledge;
 use App\Models\Product;
 use App\Services\Chatbot\ChatbotConversation;
 use App\Services\Chatbot\ChatbotConversationToken;
@@ -17,6 +19,7 @@ use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Sleep;
@@ -555,6 +558,7 @@ class EvaluateChatbot extends Command
             'staging_comparison' => $stagingComparison,
             'language_hint_mode' => $liveHint ? $hintMode : ($hintReplay === [] ? 'off' : 'replay'),
             'language_hint_model' => $liveHint ? $evaluatedConfiguration['language_hint']['model_version'] : ($hintReplay['model_version'] ?? null),
+            'language_hint_languages' => app(ChatbotLanguageHint::class)->allowedLanguages(),
             'language_hint_fingerprint' => $hintReplay === [] ? null : hash('sha256', json_encode($hintReplay, JSON_THROW_ON_ERROR)),
             'planned_text_call_ceiling' => $this->option('live') ? $plannedCalls : 0,
             'provider_response_usage' => $providerUsage,
@@ -566,6 +570,13 @@ class EvaluateChatbot extends Command
                 'enabled' => $evaluatedConfiguration['enabled'], 'model_led' => $evaluatedConfiguration['model_led'],
                 'full_catalog_pipeline' => $evaluatedConfiguration['full_catalog_pipeline'], 'multipart' => $evaluatedConfiguration['multipart'],
                 'adaptive' => $evaluatedConfiguration['adaptive'], 'advice_enabled' => $evaluatedConfiguration['advice_enabled'],
+                'typed_claims' => $evaluatedConfiguration['typed_claims'], 'localization_enabled' => $evaluatedConfiguration['localization_enabled'],
+                'gemini' => Arr::only($evaluatedConfiguration['gemini'], [
+                    'validation_enabled', 'max_calls', 'max_concurrent_turns', 'deadline_seconds',
+                    'scope_timeout_seconds', 'response_timeout_seconds', 'validation_timeout_seconds',
+                    'enforce_project_limits', 'requests_per_minute', 'requests_per_day', 'tokens_per_minute',
+                    'max_output_tokens',
+                ]),
             ],
             'cost' => null,
             'cost_note' => 'Response token usage is grouped by actual role and model. Apply verified per-model rates to input tokens and billable output tokens, including thinking where applicable. Failed attempts, embedding, retrieval and hosting charges require separate billing evidence.',
@@ -627,7 +638,7 @@ class EvaluateChatbot extends Command
         return hash_final($digest);
     }
 
-    /** Fingerprint public catalog facts without retaining source rows. */
+    /** Fingerprint catalog, branch and knowledge inputs without retaining source rows. */
     private function catalogFingerprint(): string
     {
         $digest = hash_init('sha256');
@@ -641,6 +652,19 @@ class EvaluateChatbot extends Command
                         'inventory' => $product->inventory?->only(['quantity', 'reorder_level']),
                         'specification_revision' => $product->componentProfile?->only(['current_revision', 'review_status', 'updated_at']),
                     ], JSON_THROW_ON_ERROR));
+                }
+            });
+        hash_update($digest, json_encode(['operational_branch_city' => config('battlefront.operational_branch_city')], JSON_THROW_ON_ERROR));
+        Branch::query()->select(['id', 'name', 'address', 'city', 'contact_number', 'email', 'operating_hours', 'latitude', 'longitude', 'is_published'])
+            ->chunkById(100, function (Collection $branches) use ($digest): void {
+                foreach ($branches as $branch) {
+                    hash_update($digest, json_encode(['branch' => $branch->getAttributes()], JSON_THROW_ON_ERROR));
+                }
+            });
+        ChatbotKnowledge::query()->active()->select(['id', 'category', 'question_pattern', 'response_template', 'priority', 'translations'])
+            ->chunkById(100, function (Collection $entries) use ($digest): void {
+                foreach ($entries as $entry) {
+                    hash_update($digest, json_encode(['knowledge' => $entry->getAttributes()], JSON_THROW_ON_ERROR));
                 }
             });
 
