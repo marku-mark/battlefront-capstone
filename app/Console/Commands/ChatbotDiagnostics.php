@@ -9,6 +9,7 @@ use App\Services\Chatbot\Retrieval\RetrievalFailure;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
@@ -57,7 +58,7 @@ class ChatbotDiagnostics extends Command
             ['Validation key', filled(config('ai_integration.gemini.validation_key')) ? 'configured' : 'missing'],
             ['Project membership', 'unverified; obtain provider-console evidence'],
             ['Local project limits', config('ai_integration.gemini.enforce_project_limits') ? 'explicitly enabled' : 'disabled; provider enforced'],
-            ['Model fallback', config('ai_integration.gemini.fallback_enabled') ? 'enabled on provider limit errors' : 'disabled'],
+            ['Model fallback', config('ai_integration.gemini.fallback_enabled') ? 'enabled for eligible provider limit and overload errors' : 'disabled'],
             ['Maximum role calls per turn', max(1, min(3, (int) config('ai_integration.gemini.max_calls', 3)))],
             ['Embedding fallback indexes', count(app(EmbeddingFallback::class)->profiles())],
             ['Embedding fallback indexes ready', count(app(EmbeddingFallback::class)->profiles(readyOnly: true))],
@@ -75,14 +76,10 @@ class ChatbotDiagnostics extends Command
             ['Oldest pending update', (clone $pending)->min('updated_at') ?? 'none'],
             ['Quota-deferred projections', CatalogProjection::query()->where('last_failure', 'budget_deferred')->count()],
             ['Failed projections', CatalogProjection::query()->whereNotNull('last_failure')->where('last_failure', '!=', 'budget_deferred')->count()],
-            ['Queued projection jobs', DB::table('jobs')->where('queue', 'chatbot-indexing')->count()],
-            ['Reserved projection jobs', DB::table('jobs')->where('queue', 'chatbot-indexing')->whereNotNull('reserved_at')->count()],
-            ['Ready projection jobs', DB::table('jobs')->where('queue', 'chatbot-indexing')->whereNull('reserved_at')->where('available_at', '<=', now()->timestamp)->count()],
-            ['Delayed projection jobs', DB::table('jobs')->where('queue', 'chatbot-indexing')->whereNull('reserved_at')->where('available_at', '>', now()->timestamp)->count()],
-            ['Oldest queued projection timestamp', DB::table('jobs')->where('queue', 'chatbot-indexing')->min('created_at') ?? 'none'],
             ['Catalog retrieval circuit', Cache::has('chatbot:retrieval:open') ? 'open' : 'closed'],
             ['Turn deadline seconds', config('ai_integration.full_catalog_pipeline') ? 25 : config('ai_integration.gemini.deadline_seconds')],
         ]);
+        $this->table(['Queue configuration and backlog', 'Value'], $this->queueMetrics());
         $prefix = 'chatbot:metrics:'.now()->format('Ymd').':';
         $rows = [];
         foreach (['turns', 'gemini', 'fallback', 'failed', 'le_1000', 'le_5000', 'le_15000', 'le_25000', 'over_25000'] as $metric) {
@@ -92,9 +89,10 @@ class ChatbotDiagnostics extends Command
         $roleRows = [];
         foreach (['scope', 'response', 'validation'] as $role) {
             $rolePrefix = 'chatbot:role:'.now()->format('Ymd').':'.$role.':';
-            $roleRows[] = [$role, Cache::get($rolePrefix.'responses', 0), Cache::get($rolePrefix.'input_tokens', 0), Cache::get($rolePrefix.'output_tokens', 0)];
+            $roleRows[] = [$role, Cache::get($rolePrefix.'attempts', 0), Cache::get($rolePrefix.'responses', 0),
+                Cache::get($rolePrefix.'input_tokens', 0), Cache::get($rolePrefix.'output_tokens', 0), Cache::get($rolePrefix.'thought_tokens', 0)];
         }
-        $this->table(['Role', 'Responses with usage', 'Input tokens', 'Output tokens'], $roleRows);
+        $this->table(['Role', 'Attempts', 'Responses with usage', 'Input tokens', 'Output tokens', 'Thinking tokens'], $roleRows);
         $stageRows = [];
         foreach (['scope', 'generation', 'validation', 'qdrant', 'neo4j'] as $stage) {
             $stagePrefix = 'chatbot:stage:'.now()->format('Ymd').':'.$stage.':';
@@ -116,5 +114,47 @@ class ChatbotDiagnostics extends Command
         ]);
 
         return self::SUCCESS;
+    }
+
+    /** @return list<array{0: string, 1: int|string}> */
+    private function queueMetrics(): array
+    {
+        $connection = (string) config('queue.default');
+        $options = config("queue.connections.{$connection}", []);
+        $driver = $options['driver'] ?? 'unconfigured';
+        $rows = [
+            ['Default queue connection', $connection],
+            ['Queue driver', $driver],
+            ['Cache store', (string) config('cache.default')],
+            ['Worker and scheduler health', 'verify in the deployment environment'],
+        ];
+
+        if ($driver !== 'database') {
+            return [...$rows, ['Queue backlog', 'use deployment monitoring for this queue driver']];
+        }
+
+        try {
+            $queue = $options['queue'] ?? 'default';
+            $timestamp = now()->timestamp;
+            $stats = DB::connection($options['connection'] ?? null)->table($options['table'] ?? 'jobs')
+                ->where('queue', $queue)
+                ->selectRaw('COUNT(*) as total, MIN(created_at) as oldest')
+                ->selectRaw('SUM(CASE WHEN reserved_at IS NOT NULL THEN 1 ELSE 0 END) as reserved')
+                ->selectRaw('SUM(CASE WHEN reserved_at IS NULL AND available_at <= ? THEN 1 ELSE 0 END) as ready', [$timestamp])
+                ->selectRaw('SUM(CASE WHEN reserved_at IS NULL AND available_at > ? THEN 1 ELSE 0 END) as delayed_count', [$timestamp])
+                ->first();
+        } catch (QueryException) {
+            return [...$rows, ['Queue backlog', 'unavailable']];
+        }
+
+        return [
+            ...$rows,
+            ['Queue name', $queue],
+            ['Queued jobs (all application jobs)', (int) $stats->total],
+            ['Reserved jobs', (int) $stats->reserved],
+            ['Ready jobs', (int) $stats->ready],
+            ['Delayed jobs', (int) $stats->delayed_count],
+            ['Oldest queued job timestamp', $stats->oldest === null ? 'none' : (int) $stats->oldest],
+        ];
     }
 }

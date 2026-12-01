@@ -59,7 +59,6 @@ class ResolveBranchStockSearch
             'brand' => $brand,
             'capacity' => $constraints['capacity'],
             'excluded_brands' => $constraints['excluded_brands'],
-            ...array_intersect_key($constraints, ['other_than_brand' => true]),
             'product_role' => $constraints['product_role'],
             'minimum' => $constraints['minimum'],
             'maximum' => $constraints['maximum'],
@@ -67,6 +66,9 @@ class ResolveBranchStockSearch
             'maximum_inclusive' => $constraints['maximum_inclusive'],
             'sort' => $constraints['sort'],
         ];
+        if (is_string($constraints['other_than_brand'] ?? null)) {
+            $filters['other_than_brand'] = $constraints['other_than_brand'];
+        }
 
         return new BranchStockSearch($scope, $ids, $filters, $location);
     }

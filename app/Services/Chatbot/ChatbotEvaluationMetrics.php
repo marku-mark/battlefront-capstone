@@ -4,6 +4,71 @@ namespace App\Services\Chatbot;
 
 class ChatbotEvaluationMetrics
 {
+    /** @param list<array<string, mixed>> $results
+     * @return array<int, array<string, array<string, array{samples: int, p50_ms: int, p95_ms: int}>>> */
+    public function latencyByRun(array $results): array
+    {
+        $samples = [];
+        foreach ($results as $result) {
+            foreach ($result['turns'] as $turn) {
+                $samples[$result['run']]['reply_paths'][$turn['reply_path']][] = $turn['duration_ms'];
+                foreach ($turn['stages'] as $stage) {
+                    $key = $stage['stage'].':'.$stage['status'];
+                    $samples[$result['run']]['stages'][$key][] = $stage['duration_ms'];
+                }
+            }
+        }
+        $summary = [];
+        foreach ($samples as $run => $groups) {
+            foreach ($groups as $group => $labels) {
+                foreach ($labels as $label => $durations) {
+                    $summary[$run][$group][$label] = $this->latency($durations);
+                }
+            }
+        }
+
+        return $summary;
+    }
+
+    /** @param non-empty-list<int> $durations
+     * @return array{samples: int, p50_ms: int, p95_ms: int} */
+    public function latency(array $durations): array
+    {
+        sort($durations);
+        $count = count($durations);
+
+        return [
+            'samples' => $count,
+            'p50_ms' => $durations[(int) ceil($count * 0.50) - 1],
+            'p95_ms' => $durations[(int) ceil($count * 0.95) - 1],
+        ];
+    }
+
+    /** @param list<array<string, mixed>> $turns */
+    public function presentationFactHash(array $turns): ?string
+    {
+        $facts = array_map(fn (array $turn): array => $this->presentationFacts($turn['presentation']), $turns);
+        if (! array_any($facts, fn (array $turn): bool => array_any($turn, fn (array $values): bool => $values !== []))) {
+            return null;
+        }
+
+        return hash('sha256', json_encode($facts, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+    }
+
+    /** @param array<string, mixed> $presentation
+     * @return array<string, mixed> */
+    private function presentationFacts(array $presentation): array
+    {
+        return [
+            'products' => array_map(
+                fn (array $product): array => array_intersect_key($product, array_flip(['id', 'name', 'price', 'stock', 'notice'])),
+                $presentation['products'] ?? [],
+            ),
+            'facts' => $presentation['facts'] ?? [],
+            'sections' => array_map($this->presentationFacts(...), $presentation['sections'] ?? []),
+        ];
+    }
+
     /** @param array<string, mixed> $state
      * @return array<string, mixed> */
     public function snapshot(array $state): array

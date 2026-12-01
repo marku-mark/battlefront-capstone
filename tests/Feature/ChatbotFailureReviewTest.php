@@ -14,6 +14,22 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Laravel\Ai\Exceptions\AiException;
 
+beforeEach(function () {
+    config(['ai_integration.failure_review.samples_enabled' => true]);
+});
+
+test('failure review stores aggregate metadata when sample capture is disabled', function () {
+    config(['ai_integration.failure_review.samples_enabled' => false]);
+    Product::factory()->available()->create(['name' => 'Biostar H610M Motherboard']);
+    ChatbotResponseAgent::fake(fn () => throw new AiException)->preventStrayPrompts();
+
+    $this->postJson('/chatbot', ['message' => 'Biostar H610M Motherboard?'])
+        ->assertOk()->assertJsonPath('source', 'fallback');
+
+    $event = DB::table('chatbot_failure_events')->sole();
+    expect($event->reason)->toBe('provider_unavailable')->and($event->sample)->toBeNull();
+});
+
 test('provider degradation stores an encrypted sanitized sample and leaves public responses unchanged', function () {
     $product = Product::factory()->available()->create(['name' => 'BIOSTAR H610M Motherboard']);
     ChatbotResponseAgent::fake(fn () => throw new AiException('DO NOT STORE RAW EXCEPTION'))->preventStrayPrompts();

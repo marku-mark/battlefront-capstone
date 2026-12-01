@@ -2,6 +2,7 @@
 
 namespace App\Ai\Agents;
 
+use Laravel\Ai\Attributes\MaxTokens;
 use Laravel\Ai\Attributes\Model;
 use Laravel\Ai\Attributes\Provider;
 use Laravel\Ai\Contracts\Agent;
@@ -11,6 +12,7 @@ use Stringable;
 
 #[Provider(Lab::Gemini)]
 #[Model('gemini-3.5-flash-lite')]
+#[MaxTokens(512)]
 class ChatbotResponseAgent implements Agent
 {
     use Promptable;

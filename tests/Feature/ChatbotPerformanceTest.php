@@ -93,8 +93,8 @@ test('reuses embeddings across identical public searches', function () {
 test('graph alternatives filter component type and rank before limiting', function () {
     config(['ai_integration.neo4j.enabled' => true, 'ai_integration.neo4j.url' => 'https://graph.example', 'ai_integration.neo4j.username' => 'test', 'ai_integration.neo4j.password' => 'fake']);
     Http::preventStrayRequests();
-    Http::fake(['graph.example/*' => Http::response(['data' => ['values' => [[2, 1]]]])]);
-    expect((new Neo4jClient)->candidates([1], 1))->toBe([['product_id' => 2, 'revision' => 1]]);
+    Http::fake(['graph.example/*' => Http::response(['data' => ['values' => [[2, 1, 'current'], [3, 1]]]])]);
+    expect((new Neo4jClient)->candidates([1], 1))->toBe([['product_id' => 2, 'revision' => 1, 'source_hash' => 'current']]);
     Http::assertSent(fn ($request) => str_contains($request['statement'], 'p.component_type = seed.component_type')
         && str_contains($request['statement'], 'ORDER BY relevance DESC, p.mysql_id LIMIT 20'));
 });

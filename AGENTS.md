@@ -190,10 +190,10 @@ Use Wayfinder to generate TypeScript functions for Laravel routes. Import from `
 
 ## Running Tests
 
-- Run the narrowest set of tests that covers the change. Pass a file path or `--filter=testName` to `php artisan test --compact`.
+- Use four parallel workers for every Laravel/Pest test run across the project, including targeted runs, reruns, and the full suite. Run the narrowest set that covers the change with `php artisan test --compact --parallel --processes=4` and add a file path or `--filter=testName` as needed.
 - Rerun a test after each change to it.
-- Run `vendor/bin/pest` to call the test runner directly. It accepts the same file path and `--filter=testName` arguments.
-- After the feature tests pass, ask the user to run the complete suite with `php artisan test --compact`.
+- Run `vendor/bin/pest --parallel --processes=4` to call the test runner directly. It accepts the same file path and `--filter=testName` arguments.
+- After the feature tests pass, ask the user to run the complete suite with `php artisan test --compact --parallel --processes=4`.
 
 === inertia-vue/core rules ===
 

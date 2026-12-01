@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "templates": {
+    "ask_budget": {"source": "Here are some available catalog options. What budget should I work with?", "fields": []},
+    "ask_comparison": {"source": "Which product should I compare prices with? You can also give me a maximum budget.", "fields": []},
+    "ask_device_ports": {"source": "What are you trying to connect with the adapter? Tell me the two devices or ports.", "fields": []},
+    "ask_product_section": {"source": "Which product section should I refine: {sections}?", "fields": ["sections"]},
+    "ask_budget_scope": {"source": "Does that budget apply to both product types, or only {section}?", "fields": ["section"]},
+    "ask_branch": {"source": "Which branch do you mean: {branches}?", "fields": ["branches"]},
+    "no_brand_match": {"source": "I found no available brand options matching this search.", "fields": []},
+    "unavailable_stock": {"source": "Sagay stock information is unavailable.", "fields": []},
+    "unavailable_policy": {"source": "Approved information for that question is currently unavailable.", "fields": []}
+  },
+  "example_ids": ["clarification", "comparison", "no_match"]
+}

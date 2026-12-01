@@ -83,7 +83,7 @@
       "@php artisan config:clear --ansi",
       "@lint:check",
       "@types:check",
-      "@php artisan test"
+      "@php artisan test --compact --parallel --processes=4"
     ],
     "post-autoload-dump": [
       "Illuminate\\Foundation\\ComposerScripts::postAutoloadDump",

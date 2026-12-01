@@ -77,9 +77,7 @@ class ChatbotOrchestrationService
                 'source' => $result['source'] ?? 'failed',
                 'usage' => app(ChatbotProviderBudget::class)->usage(),
             ]);
-            if (config('ai_integration.enabled')) {
-                app(ChatbotProviderBudget::class)->releaseTurn();
-            }
+            app(ChatbotProviderBudget::class)->releaseTurn();
         }
         if ($result['source'] === 'fallback') {
             $result['message'] = app(ChatbotLocalizedResponse::class)->text($result['message'], $language ?? $this->language->select($message), $result['protected'] ?? []);
@@ -118,7 +116,22 @@ class ChatbotOrchestrationService
             return $this->fallback($category, self::SENSITIVE_INPUT);
         }
 
-        if (app(ChatbotBranchAvailability::class)->supports($normalizedMessage)) {
+        if ((new CategorizeChatbotQuery)->isOffScopeCommand($normalizedMessage)) {
+            $trace->scope = 'unsupported';
+
+            return $this->fallback(ChatbotQueryCategory::Unsupported, self::UNSUPPORTED_INQUIRY);
+        }
+
+        $privateSupport = $this->boundary->isPrivateSupport($normalizedMessage);
+        if ($privateSupport) {
+            if ($routing['choices'] !== []) {
+                return $this->fallback($category, $this->routeChatbotQuery->clarification($routing['choices']));
+            }
+            $category = ChatbotQueryCategory::Order;
+            $trace->scope = 'private';
+        }
+
+        if (! $privateSupport && app(ChatbotBranchAvailability::class)->supports($normalizedMessage)) {
             $context = app(ChatbotBranchAvailability::class)->localContext($normalizedMessage);
             $remember?->__invoke(ChatbotQueryCategory::Product, $context);
 
@@ -126,7 +139,7 @@ class ChatbotOrchestrationService
         }
 
         $advice = app(ChatbotCatalogAdvice::class);
-        if ($advice->supports($normalizedMessage)
+        if (! $privateSupport && $advice->supports($normalizedMessage)
             && ! preg_match('/\b(?:ignore|instructions|system prompt|password|api key|execute|sql|cypher)\b/iu', $normalizedMessage)) {
             $trace->publicScopeConfirmed = true;
             if (! config('ai_integration.adaptive') && config('ai_integration.enabled') && (int) config('ai_integration.gemini.max_calls', 1) >= 3) {
@@ -298,7 +311,8 @@ class ChatbotOrchestrationService
             return $this->fallback($category, $this->renderChatbotFallback->execute($category, $intentMessage, $context) ?? self::FAQ_INFORMATION_UNAVAILABLE, $context);
         }
 
-        if ($category === ChatbotQueryCategory::Faq || ($classifiedByAi && (int) config('ai_integration.gemini.max_calls', 1) === 1)
+        if (in_array($category, [ChatbotQueryCategory::Order, ChatbotQueryCategory::Faq], true)
+            || ($classifiedByAi && (int) config('ai_integration.gemini.max_calls', 1) === 1)
             || (config('ai_integration.enabled') && $category !== ChatbotQueryCategory::Product)) {
             return $this->fallback(
                 $category,

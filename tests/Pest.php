@@ -30,6 +30,7 @@ pest()->extend(TestCase::class)
             'ai_integration.enabled' => false,
             'ai_integration.full_catalog_pipeline' => false,
             'ai_integration.offline' => false,
+            'ai_integration.language_hint.mode' => 'off',
             'ai_integration.model_led' => false,
             'ai_integration.multipart' => false,
             'ai_integration.adaptive' => false,

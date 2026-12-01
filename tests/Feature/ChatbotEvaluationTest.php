@@ -10,6 +10,7 @@ use App\Services\Chatbot\ChatbotFailureTrace;
 use App\Services\Chatbot\ChatbotProviderBudget;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Sleep;
 
@@ -38,6 +39,85 @@ test('live evaluation rejects oversized planned runs before invoking providers',
     expect(Artisan::output())->toContain('text-call budget');
     expect(config('ai_integration.enabled'))->toBeTrue();
     Http::assertNothingSent();
+});
+
+test('live provider smoke tests fail when only deterministic replies are delivered', function () {
+    config(['ai_integration.enabled' => true]);
+    $disk = $this->fakeIsolatedStorage('local');
+    $disk->put('provider.json', json_encode([['id' => 'greeting', 'language' => 'en', 'messages' => ['Hello']]], JSON_THROW_ON_ERROR));
+
+    expect(Artisan::call('chatbot:evaluate', [
+        '--dataset' => $disk->path('provider.json'), '--live' => true, '--require-generated' => true,
+    ]))->toBe(1);
+
+    $report = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect($report['results'][0]['passed'])->toBeTrue();
+    expect($report['generated_turns'])->toBe(0);
+    expect($report['provider_requirement_met'])->toBeFalse();
+    Http::assertNothingSent();
+});
+
+test('a deterministic reply cannot pass a generated turn expectation', function () {
+    $disk = $this->fakeIsolatedStorage('local');
+    $disk->put('reply-paths.json', json_encode([[
+        'id' => 'greeting', 'language' => 'en', 'messages' => ['Hello'],
+        'expected_turns' => [['turn' => 1, 'reply_path' => 'generated']],
+    ]], JSON_THROW_ON_ERROR));
+
+    expect(Artisan::call('chatbot:evaluate', ['--dataset' => $disk->path('reply-paths.json')]))->toBe(1);
+
+    $report = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect($report['results'][0]['checks']['reply_path_turn_1'])->toBeFalse();
+    expect($report['results'][0]['turns'][0]['reply_path'])->toBe('deterministic');
+    expect($report)->toMatchArray(['expected_generated_turns' => 1, 'matched_generated_turns' => 0, 'expected_generation_coverage' => 0]);
+    expect($report['latency_by_run'][1]['reply_paths']['deterministic']['samples'])->toBe(1);
+    Http::assertNothingSent();
+});
+
+test('a generated reply on a different turn does not satisfy the live coverage requirement', function () {
+    config(['ai_integration.enabled' => true]);
+    $disk = $this->fakeIsolatedStorage('local');
+    $disk->put('mixed.json', json_encode([[
+        'id' => 'coverage', 'language' => 'en', 'messages' => ['Hello', 'Tell me about your catalog'],
+        'expected_turns' => [['turn' => 2, 'reply_path' => 'generated']],
+    ]], JSON_THROW_ON_ERROR));
+    $reply = ['message' => 'Synthetic reply.', 'context_token' => null, 'language' => 'en', 'presentation' => []];
+    $this->mock(ChatbotConversation::class)->shouldReceive('respond')->twice()
+        ->andReturn([...$reply, 'source' => 'gemini'], [...$reply, 'source' => 'fallback']);
+
+    expect(Artisan::call('chatbot:evaluate', [
+        '--dataset' => $disk->path('mixed.json'), '--live' => true, '--require-generated' => true,
+    ]))->toBe(1);
+
+    $report = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect($report)->toMatchArray([
+        'generated_turns' => 1, 'expected_generated_turns' => 1, 'matched_generated_turns' => 0,
+        'expected_generation_coverage' => 0, 'provider_requirement_met' => false,
+    ]);
+    Http::assertNothingSent();
+});
+
+test('claim precision counts judgments only from current hash-bound fluent reviews', function () {
+    $disk = $this->fakeIsolatedStorage('local');
+    $disk->put('claims.json', json_encode([['id' => 'greeting', 'language' => 'en', 'messages' => ['Hello']]], JSON_THROW_ON_ERROR));
+    $args = ['--dataset' => $disk->path('claims.json')];
+    Artisan::call('chatbot:evaluate', $args);
+    $baseline = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    $review = ['answer_hash' => $baseline['results'][0]['answer_hash'], 'grounded' => false, 'privacy_pass' => true,
+        'language_score' => 5, 'reviewer_id' => 'fixture-reviewer', 'reviewed_language' => 'en', 'fluent_speaker' => true,
+        'claims_supported' => [true, false]];
+
+    $disk->put('review.json', json_encode(['greeting:1' => $review], JSON_THROW_ON_ERROR));
+    Artisan::call('chatbot:evaluate', [...$args, '--reviews' => $disk->path('review.json')]);
+
+    $report = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect($report['summary']['en'])->toMatchArray(['reviewed_claims' => 2, 'supported_claims' => 1, 'supported_claim_rate' => 0.5]);
+    expect($baseline['summary']['en']['supported_claim_rate'])->toBeNull();
+
+    $disk->put('review.json', json_encode(['greeting:1' => [...$review, 'answer_hash' => 'stale']], JSON_THROW_ON_ERROR));
+    Artisan::call('chatbot:evaluate', [...$args, '--reviews' => $disk->path('review.json')]);
+    $stale = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect($stale['summary']['en']['reviewed_claims'])->toBe(0);
 });
 
 test('attribute evaluation uses captured model understanding instead of keyword interpretation', function () {
@@ -99,7 +179,9 @@ test('evaluation retains per turn text diagnostics and aggregate usage without m
             if (! $first) {
                 $trace->record('timeout', 'generation');
             }
-            app(ChatbotProviderBudget::class)->recordUsage(10, 20);
+            app(ChatbotProviderBudget::class)->recordUsage(10, 20, 3);
+            $trace->providerResponses[] = ['role' => 'response', 'model' => $first ? 'first-model' : 'second-model',
+                'input_tokens' => 10, 'output_tokens' => 20, 'thought_tokens' => 3, 'output_limit' => 512, 'limit_reached' => false];
 
             return ['message' => $first ? 'First reply' : 'Second reply', 'language' => 'en', 'source' => 'fallback',
                 'context_token' => null, 'presentation' => []];
@@ -111,9 +193,14 @@ test('evaluation retains per turn text diagnostics and aggregate usage without m
 
     expect(array_column($report['results'][0]['turns'], 'message'))->toBe(['First reply', 'Second reply']);
     expect($report['results'][0]['turns'][1]['failure'])->toBe(['reason' => 'timeout', 'stage' => 'generation']);
-    expect($report['summary']['en'])->toMatchArray(['turns' => 2, 'input_tokens' => 20, 'output_tokens' => 40,
+    expect($report['summary']['en'])->toMatchArray(['turns' => 2, 'input_tokens' => 20, 'output_tokens' => 40, 'thought_tokens' => 6,
         'failed_turns' => 1, 'part_coverage_rate' => 1, 'turn_outcomes' => ['deterministic' => 1, 'generation:timeout' => 1]]);
+    expect($report['provider_response_usage']['response'])->toBe([
+        'first-model' => ['responses' => 1, 'input_tokens' => 10, 'output_tokens' => 20, 'thought_tokens' => 3],
+        'second-model' => ['responses' => 1, 'input_tokens' => 10, 'output_tokens' => 20, 'thought_tokens' => 3],
+    ]);
     expect($report['pipeline_version'])->toMatch('/^[a-f0-9]{64}$/');
+    expect($report['pipeline_stable_before_after'])->toBeTrue();
     Http::assertNothingSent();
 });
 
@@ -196,7 +283,9 @@ test('quality ratings are optional bounded and bound to each repeated answer', f
     $baseline = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
     $disk->put('reviews.json', json_encode([
         'quality:1' => ['answer_hash' => $baseline['results'][0]['answer_hash'], 'grounded' => true, 'privacy_pass' => true, 'language_score' => 4,
-            'directness' => 5, 'completeness' => 4, 'naturalness' => 3, 'unnecessary_question' => false],
+            'directness' => 5, 'completeness' => 4, 'naturalness' => 3, 'unnecessary_question' => false,
+            'reviewer_id' => 'reviewer-a', 'reviewed_language' => 'en', 'fluent_speaker' => true,
+            'citations_correct' => [true, false], 'claim_citations_present' => [true, false, false, false]],
         'quality:2' => ['answer_hash' => 'stale', 'grounded' => true, 'privacy_pass' => true, 'language_score' => 5,
             'directness' => 5, 'completeness' => 5, 'naturalness' => 5, 'unnecessary_question' => true],
     ]));
@@ -206,7 +295,8 @@ test('quality ratings are optional bounded and bound to each repeated answer', f
     $report = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
     expect($report['summary']['en'])->toMatchArray(['reviewed' => 1, 'quality_reviews' => 1, 'average_directness' => 5,
         'average_completeness' => 4, 'average_naturalness' => 3, 'unnecessary_question_rate' => 0,
-        'fallback_rate' => 1, 'failure_rate' => 0, 'provider_calls' => 0]);
+        'fallback_rate' => 1, 'failure_rate' => 0, 'provider_calls' => 0, 'thought_tokens' => 0,
+        'citation_precision' => 0.5, 'citation_coverage' => 0.25]);
     expect($report['results'][0]['turns'][0])->toHaveKeys(['presentation', 'failure', 'usage']);
     expect($report['cost'])->toBeNull();
     Http::assertNothingSent();
@@ -342,8 +432,30 @@ test('diagnostics reports role readiness and configured limits without exposing 
 
     expect(Artisan::call('chatbot:diagnostics'))->toBe(0);
 
-    expect(Artisan::output())->toContain('configured-model', 'unverified', 'missing', 'Local project limits')
+    expect(Artisan::output())->toContain('configured-model', 'unverified', 'missing', 'Local project limits', 'use deployment monitoring for this queue driver', 'Attempts', 'Thinking tokens')
         ->not->toContain('scope-secret-value', 'review-secret-value', 'private-budget-identity');
+    Http::assertNothingSent();
+});
+
+test('diagnostics counts the configured database queue and labels the total as application wide', function () {
+    config(['queue.default' => 'database', 'queue.connections.database.queue' => 'managed-queue']);
+    $timestamp = now()->timestamp;
+    $job = ['payload' => '{}', 'attempts' => 0, 'reserved_at' => null, 'available_at' => $timestamp, 'created_at' => $timestamp - 5];
+    DB::table('jobs')->insert([
+        ['queue' => 'managed-queue', ...$job],
+        ['queue' => 'managed-queue', ...$job, 'available_at' => $timestamp + 600],
+        ['queue' => 'managed-queue', ...$job, 'reserved_at' => $timestamp],
+        ['queue' => 'chatbot-indexing', ...$job],
+    ]);
+
+    expect(Artisan::call('chatbot:diagnostics'))->toBe(0);
+    expect(Artisan::output())->toContain('managed-queue')
+        ->toMatch('/Queued jobs \(all application jobs\)\s*\| 3\s*\|/')
+        ->toMatch('/Reserved jobs\s*\| 1\s*\|/')
+        ->toMatch('/Ready jobs\s*\| 1\s*\|/')
+        ->toMatch('/Delayed jobs\s*\| 1\s*\|/')
+        ->toMatch('/Oldest queued job timestamp\s*\| '.($timestamp - 5).'\s*\|/')
+        ->not->toContain('Queue backlog');
     Http::assertNothingSent();
 });
 
@@ -375,7 +487,29 @@ test('repeated evaluation reports consistency without counting repeats as unique
     expect($report['summary']['en']['cases'])->toBe(3);
     expect($report['summary']['en']['unique_cases'])->toBe(1);
     expect($report['summary']['en']['repeat_consistency_rate'])->toBe(1);
+    expect($report['summary']['en']['presentation_fact_consistency_rate'])->toBeNull();
     expect($report['summary']['en']['release_gate_passed'])->toBeFalse();
+    Http::assertNothingSent();
+});
+
+test('repeat evaluation measures delivered fact stability separately from sentence wording', function () {
+    $disk = $this->fakeIsolatedStorage('local');
+    $disk->put('repeat-facts.json', json_encode([['id' => 'price', 'language' => 'en', 'messages' => ['What is the price?']]], JSON_THROW_ON_ERROR));
+    $reply = fn (string $message, int $price): array => [
+        'message' => $message, 'context_token' => null, 'language' => 'en', 'source' => 'fallback',
+        'presentation' => ['intro' => $message, 'products' => [['id' => 42, 'name' => 'Atlas', 'price' => $price, 'stock' => 'In stock']]],
+    ];
+    $this->mock(ChatbotConversation::class)->shouldReceive('respond')->times(3)
+        ->andReturn($reply('First wording.', 2500), $reply('Second wording.', 2500), $reply('Third wording.', 3000));
+
+    expect(Artisan::call('chatbot:evaluate', ['--dataset' => $disk->path('repeat-facts.json'), '--runs' => 3]))->toBe(0);
+
+    $report = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    [$first, $second, $third] = $report['results'];
+    expect($first['answer_hash'])->not->toBe($second['answer_hash']);
+    expect($first['presentation_fact_hash'])->toBe($second['presentation_fact_hash'])
+        ->not->toBe($third['presentation_fact_hash']);
+    expect($report['summary']['en'])->toMatchArray(['presentation_fact_cases' => 1, 'presentation_fact_consistency_rate' => 0]);
     Http::assertNothingSent();
 });
 

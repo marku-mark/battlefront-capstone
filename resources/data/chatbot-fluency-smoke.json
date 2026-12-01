@@ -1,0 +1,114 @@
+[
+    {
+        "messages":  [
+                         "Recommend a motherboard under PHP 5000. Reply in English."
+                     ],
+        "language":  "en",
+        "id":  "en-catalog",
+        "expected_turns":  [
+                               {
+                                   "reply_path":  "generated",
+                                   "language":  "en",
+                                   "turn":  1
+                               }
+                           ]
+    },
+    {
+        "messages":  [
+                         "What is your return policy? Reply in English."
+                     ],
+        "language":  "en",
+        "id":  "en-faq",
+        "expected_turns":  [
+                               {
+                                   "reply_path":  "deterministic",
+                                   "language":  "en",
+                                   "turn":  1
+                               }
+                           ]
+    },
+    {
+        "messages":  [
+                         "Magrekomenda ng motherboard na hanggang PHP 5000. Sagot sa Tagalog."
+                     ],
+        "language":  "tl",
+        "id":  "tl-catalog",
+        "expected_turns":  [
+                               {
+                                   "reply_path":  "generated",
+                                   "language":  "tl",
+                                   "turn":  1
+                               }
+                           ]
+    },
+    {
+        "messages":  [
+                         "Ano ang patakaran ninyo sa pagbabalik ng produkto? Sagot sa Tagalog."
+                     ],
+        "language":  "tl",
+        "id":  "tl-faq",
+        "expected_turns":  [
+                               {
+                                   "reply_path":  "deterministic",
+                                   "language":  "tl",
+                                   "turn":  1
+                               }
+                           ]
+    },
+    {
+        "messages":  [
+                         "Unsay marekomendar nimo nga motherboard hangtod PHP 5000? Tubag sa Cebuano."
+                     ],
+        "language":  "ceb",
+        "id":  "ceb-catalog",
+        "expected_turns":  [
+                               {
+                                   "reply_path":  "generated",
+                                   "language":  "ceb",
+                                   "turn":  1
+                               }
+                           ]
+    },
+    {
+        "messages":  [
+                         "Unsa ang inyong return policy? Tubag sa Cebuano."
+                     ],
+        "language":  "ceb",
+        "id":  "ceb-faq",
+        "expected_turns":  [
+                               {
+                                   "reply_path":  "deterministic",
+                                   "language":  "ceb",
+                                   "turn":  1
+                               }
+                           ]
+    },
+    {
+        "messages":  [
+                         "Ano nga motherboard ang imo marekomendar hasta PHP 5000? Sabat sa Hiligaynon."
+                     ],
+        "language":  "hil",
+        "id":  "hil-catalog",
+        "expected_turns":  [
+                               {
+                                   "reply_path":  "generated",
+                                   "language":  "hil",
+                                   "turn":  1
+                               }
+                           ]
+    },
+    {
+        "messages":  [
+                         "Ano ang inyo nga return policy? Sabat sa Hiligaynon."
+                     ],
+        "language":  "hil",
+        "id":  "hil-faq",
+        "expected_turns":  [
+                               {
+                                   "reply_path":  "deterministic",
+                                   "language":  "hil",
+                                   "turn":  1
+                               }
+                           ]
+    }
+]

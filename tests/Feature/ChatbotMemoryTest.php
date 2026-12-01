@@ -1,12 +1,15 @@
 <?php
 
 use App\Ai\Agents\ChatbotResponseAgent;
+use App\Enums\PaymentStatus;
+use App\Models\Order;
 use App\Models\Product;
 use App\Models\ProductComponentProfile;
 use App\Models\User;
 use App\Services\Chatbot\ChatbotConversation;
 use App\Services\Chatbot\ChatbotConversationToken;
 use App\Services\Chatbot\ChatbotMemory;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia;
@@ -33,6 +36,21 @@ test('durable memory stores encrypted bounded history and reloads live catalog f
     expect(json_decode(Crypt::decryptString($second['context_token']), true)['state'])->toHaveKeys(['id', 'version'])->not->toHaveKey('references');
 });
 
+test('a repeat request uses the selected product and reloads its price without replaying the question', function () {
+    $product = Product::factory()->available()->create(['name' => 'Atlas Monitor X240', 'price' => '4200.00', 'discount_price' => null]);
+    ChatbotResponseAgent::fake(fn () => throw new AiException)->preventStrayPrompts();
+    $chat = app(ChatbotConversation::class);
+    $first = $chat->respond('What is the price of Atlas Monitor X240?', null, null, 'web:test');
+    $product->update(['price' => '5000.00']);
+
+    $second = $chat->respond('Say it again', null, $first['context_token'], 'web:test');
+
+    expect($second['message'])->toContain('Atlas Monitor X240', 'PHP 5,000.00');
+    $record = DB::table('chatbot_conversations')->sole();
+    $state = json_decode(Crypt::decryptString($record->state), true, flags: JSON_THROW_ON_ERROR);
+    expect($state)->not->toHaveKey('last_question');
+});
+
 test('memory cannot cross identity scopes and old tokens cannot overwrite newer state', function () {
     $tokens = app(ChatbotConversationToken::class);
     $first = $tokens->encode(['active' => 'product', 'references' => ['product' => [12]]], 'web:a:guest');
@@ -45,6 +63,55 @@ test('memory cannot cross identity scopes and old tokens cannot overwrite newer 
     expect($tokens->decode($stale, 'web:a:guest'))->toBe([]);
     expect($tokens->decode($second, 'web:a:guest')['references']['product'])->toBe([15]);
     expect(DB::table('chatbot_conversations')->count())->toBe(1);
+});
+
+test('transient memory write failure preserves short-lived context', function () {
+    $this->partialMock(ChatbotMemory::class)->shouldReceive('save')->once()
+        ->andThrow(new QueryException('testing', 'update chatbot_conversations', [], new RuntimeException('unavailable')));
+    $tokens = app(ChatbotConversationToken::class);
+    $state = ['active' => 'product', 'references' => ['product' => [12]]];
+
+    $token = $tokens->encode($state, 'web:a:guest');
+
+    expect($tokens->decode($token, 'web:a:guest'))->toBe($state)
+        ->and($tokens->decode($token, 'web:b:guest'))->toBe([]);
+    expect(DB::table('chatbot_conversations')->count())->toBe(0);
+});
+
+test('private order state stays in the expiring token and rephrasing rechecks current facts', function () {
+    ChatbotResponseAgent::fake([])->preventStrayPrompts();
+    $customer = User::factory()->customer()->create();
+    $order = Order::factory()->for($customer)->paidWithGCash()->create();
+    $chat = app(ChatbotConversation::class);
+    $tokens = app(ChatbotConversationToken::class);
+    $first = $chat->respond('What is the payment status of '.$order->reference.'?', $customer, null, 'web:test');
+
+    $state = $tokens->decode($first['context_token'], 'web:test:'.$customer->id);
+    expect($state['references']['order'])->toBe([$order->reference])
+        ->and($state)->not->toHaveKeys(['last_question', '_memory']);
+    expect(DB::table('chatbot_conversations')->count())->toBe(0);
+
+    $order->update(['payment_status' => PaymentStatus::Verified]);
+    $second = $chat->respond('Say it again', $customer, $first['context_token'], 'web:test');
+
+    expect($second['message'])->toContain($order->reference, 'Payment status: Verified');
+    expect(DB::table('chatbot_conversations')->count())->toBe(0);
+    ChatbotResponseAgent::assertNeverPrompted();
+});
+
+test('declined requests retain the explicit language without carrying product state into the next turn', function () {
+    $tokens = app(ChatbotConversationToken::class);
+    $token = $tokens->encode([
+        'language_preference' => 'tl', 'language' => 'tl', 'active' => 'product', 'references' => ['product' => [12]],
+    ], 'web:test:guest');
+    $before = DB::table('chatbot_conversations')->sole();
+
+    $chat = app(ChatbotConversation::class);
+    $declined = $chat->respond('Compatible ba ang exact parts na ito?', null, $token, 'web:test');
+    expect($tokens->decode($declined['context_token'], 'web:test:guest'))
+        ->toBe(['language' => 'tl', 'language_preference' => 'tl']);
+    expect(DB::table('chatbot_conversations')->sole())->toEqual($before);
+    expect($chat->respond('Where is the store?', null, $declined['context_token'], 'web:test')['language'])->toBe('tl');
 });
 
 test('expired context and new chats do not resume an old conversation', function () {
@@ -87,6 +154,7 @@ test('pruning deletes only conversations past the hard retention deadline', func
     app(ChatbotConversationToken::class)->encode([], 'web:a:guest');
     $this->travel(2)->days();
     app(ChatbotConversationToken::class)->encode([], 'web:b:guest');
+    config()->set('ai_integration.memory.enabled', false);
     $this->artisan('chatbot:prune-memory')->expectsOutput('Deleted 1 expired conversations.')->assertSuccessful();
 
     expect(DB::table('chatbot_conversations')->count())->toBe(1);

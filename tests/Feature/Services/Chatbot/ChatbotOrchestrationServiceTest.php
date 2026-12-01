@@ -306,7 +306,7 @@ test('returns category-specific missing-context fallbacks without Gemini', funct
     ],
 ]);
 
-test('passes only minimized owned order context to Gemini', function () {
+test('renders order status locally from owned order context', function () {
     config(['app.timezone' => 'UTC', 'battlefront.timezone' => 'Asia/Manila']);
     Http::preventStrayRequests();
     ChatbotResponseAgent::fake([
@@ -332,29 +332,11 @@ test('passes only minimized owned order context to Gemini', function () {
         $customer,
     );
 
-    expect(Arr::except($result, ['presentation']))->toBe([
-        'category' => ChatbotQueryCategory::Order,
-        'message' => 'Your order is being prepared for delivery.',
-        'source' => 'gemini',
-    ]);
-    $expectedContext = [
-        'orders' => [[
-            'reference' => $order->reference,
-            'created_at' => 'September 24, 2026 at 12:01 AM (UTC+08:00)',
-            'status' => ['value' => 'processing', 'label' => 'Processing'],
-            'fulfillment' => ['value' => 'delivery', 'label' => 'Delivery'],
-        ]],
-    ];
-    ChatbotResponseAgent::assertPrompted(function (AgentPrompt $prompt) use ($expectedContext): bool {
-        return str_contains($prompt->prompt, json_encode($expectedContext, JSON_THROW_ON_ERROR))
-            && ! str_contains($prompt->prompt, 'private-customer@example.test')
-            && ! str_contains($prompt->prompt, 'Unrelated private recipient')
-            && ! str_contains($prompt->prompt, 'Private administrator feedback.')
-            && ! str_contains($prompt->prompt, 'payment-proofs/private-proof.jpg')
-            && ! str_contains($prompt->prompt, 'recipient_name')
-            && ! str_contains($prompt->prompt, 'contact_number')
-            && ! str_contains($prompt->prompt, 'total_amount');
-    });
+    expect($result['category'])->toBe(ChatbotQueryCategory::Order)
+        ->and($result['source'])->toBe('fallback')
+        ->and($result['message'])->toContain($order->reference, 'Processing', 'Delivery')
+        ->not->toContain('private-customer@example.test', 'Unrelated private recipient', 'Private administrator feedback.', 'payment-proofs/');
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 
@@ -375,19 +357,11 @@ test('uses owned order payment context for a shorthand reference instead of gene
         $customer,
     );
 
-    expect(Arr::except($result, ['presentation']))->toBe([
-        'category' => ChatbotQueryCategory::Order,
-        'message' => 'Your delivery order uses GCash and its payment is verified.',
-        'source' => 'gemini',
-    ]);
-    ChatbotResponseAgent::assertPrompted(function (AgentPrompt $prompt) use ($order): bool {
-        return str_contains($prompt->prompt, $order->reference)
-            && str_contains($prompt->prompt, '"fulfillment":{"value":"delivery","label":"Delivery"}')
-            && str_contains($prompt->prompt, '"method":{"value":"gcash","label":"GCash"}')
-            && str_contains($prompt->prompt, '"status":{"value":"verified","label":"Verified"}')
-            && ! str_contains($prompt->prompt, 'payment-proofs/private-proof.jpg')
-            && ! str_contains($prompt->prompt, 'Private administrator note.');
-    });
+    expect($result['category'])->toBe(ChatbotQueryCategory::Order)
+        ->and($result['source'])->toBe('fallback')
+        ->and($result['message'])->toContain($order->reference, 'Delivery', 'GCash', 'Payment status: Verified')
+        ->not->toContain('payment-proofs/', 'Private administrator note.');
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 

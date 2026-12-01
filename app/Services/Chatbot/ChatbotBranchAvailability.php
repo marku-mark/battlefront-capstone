@@ -134,8 +134,10 @@ class ChatbotBranchAvailability
         $previous = ($state['active'] ?? null) === 'product' ? ($state['model_constraints'] ?? []) : [];
         $family = $previous['search_query'] ?? '';
         $price = app(ChatbotPriceIntent::class)->resolve($query);
+        $modelLed = config('ai_integration.enabled')
+            && (config('ai_integration.model_led') || config('ai_integration.full_catalog_pipeline'));
         $recommendation = preg_match('/^(?:(?:can|could) you )?(?:recommend|suggest)(?: (?:me|a|an|some))* (.+)$/iu', $price['query'], $request);
-        $stock = preg_match('/^(?:do you (?:have|sell|carry)|available) (.+)$/iu', trim($language->withoutStockTiming($price['query'])), $stockRequest);
+        $stock = preg_match('/^(?:do you (?:have|sell|carry)|available|show(?: me)?(?: a| an| some)?|maghanap ng|pangita and|pangitaa ang) (.+)$/iu', trim($language->withoutStockTiming($price['query'])), $stockRequest);
         $requested = trim($recommendation ? $request[1] : ($stock ? $stockRequest[1] : ''), ' .?!');
         $bareRequest = preg_replace('/^(?:ang|the)\s+/iu', '', $price['query']);
         $computerMemory = in_array($stock || $recommendation ? $requested : $bareRequest, ['computer ram', 'computer memory'], true);
@@ -148,7 +150,7 @@ class ChatbotBranchAvailability
 
         $existingBranchSearch = ($previous['intent'] ?? null) === 'branch_availability';
         if (! $existingBranchSearch && ($state['active'] ?? null) === 'product' && ($family !== '' || ! empty($state['references']['product']))
-            && preg_match('/^(?:do you have (?:it|that|these|them)|is (?:it|that) available|what about) (?:in|at|sa) /iu', $query)) {
+            && preg_match('/^(?:do you have (?:it|that|these|them)|is (?:it|that(?: one)?) (?:available|in stock)|what about) (?:in|at|sa) /iu', $query)) {
             $intent = $this->localIntent($message, $state);
             if ($intent['branch'] !== '') {
                 return [...$intent, 'search_query' => $family, 'reference' => 'previous',
@@ -181,13 +183,14 @@ class ChatbotBranchAvailability
         }
 
         $cheaper = preg_match('/^(?:(?:anything|something|any) )?(?:cheaper|more affordable|mas mura|mas barato|mas baratu)(?: than (?:the )?(first|second|third)(?: one| option)?)?$/iu', $query, $comparison);
-        if (! $existingBranchSearch && $family !== '' && (($price['query'] === '' && ($price['has_minimum'] || $price['has_maximum'])) || $cheaper)) {
+        $budgetOnly = ($price['has_minimum'] || $price['has_maximum'])
+            && ($price['query'] === '' || preg_match('/^(?:i can go(?: now)?|(?:ay,\s*)?(?:na pala )?ang budget ko|(?:(?:pwede|puwede)(?: diay)? )?ang budget nako|(?:na gali )?ang akon budget)$/iu', $price['query']));
+        if (! $existingBranchSearch && $family !== '' && ($budgetOnly || $cheaper)) {
             return [...$this->localIntent($message, $state), 'intent' => 'discovery', 'search_query' => $family, 'reference' => 'previous',
                 'position' => ['first' => 1, 'second' => 2, 'third' => 3][$comparison[1] ?? ''] ?? 0];
         }
 
-        if ($stock && ! $computerMemory && ! $price['has_minimum'] && ! $price['has_maximum'] && config('ai_integration.enabled')
-            && (config('ai_integration.model_led') || config('ai_integration.full_catalog_pipeline'))) {
+        if ($stock && ! $computerMemory && ! $price['has_minimum'] && ! $price['has_maximum'] && $modelLed) {
             return null;
         }
 
@@ -195,6 +198,22 @@ class ChatbotBranchAvailability
             return [...$this->localIntent($message, $state), 'intent' => $recommendation ? 'recommendation' : 'discovery', 'search_query' => $requested,
                 'category_key' => ChatbotProductRanking::FAMILIES[$scope['category']] ?? 'other', 'reference' => 'new',
                 'product_mentions' => []];
+        }
+
+        if ($stock && $requested !== '' && ! $modelLed) {
+            $intent = $this->localIntent($message, $state);
+            if ($intent['brand'] === '' && $intent['branch'] === '') {
+                return null;
+            }
+            $search = preg_replace('/^available\s+/iu', '', $this->catalogQuery($requested)) ?? $requested;
+            if ($intent['brand'] !== '') {
+                $search = preg_replace('/\b'.preg_quote($intent['brand'], '/').'\b/iu', ' ', $search) ?? $search;
+            }
+            $search = trim(Str::squish($search), ' .?!');
+            if ($catalog->resolveStandalone($search) !== null) {
+                return [...$intent, 'intent' => $intent['branch'] === '' ? 'discovery' : 'branch_availability',
+                    'search_query' => $search, 'reference' => 'new', 'product_mentions' => []];
+            }
         }
 
         return null;
@@ -356,6 +375,15 @@ class ChatbotBranchAvailability
                 $context['branch_availability_message'] .= ' Phone: '.$selected->contact_number.'.';
             }
         } else {
+            $productIds = $request->productIds ?? [];
+            if ($context['products'] === [] && count($productIds) === 1 && $request->filters['minimum'] === null && $request->filters['maximum'] === null) {
+                $named = app(ResolveProductContext::class)->forProduct($productIds[0])['products'][0] ?? null;
+                if (($named['inventory']['status'] ?? null) === 'out_of_stock' && ! $named['is_demo']) {
+                    $context['branch_availability_message'] = $named['name'].".\nCurrently out of stock at Sagay.";
+
+                    return $context;
+                }
+            }
             $context['branch_availability_message'] = $context['products'] !== []
                 ? 'These matching products are available at the Sagay branch. I cannot confirm stock at other branches.'
                 : str_replace('I found no available products', 'I found no available Sagay products', $context['no_match_message'] ?? 'I found no available Sagay products matching all of these constraints. Try changing the brand, model or budget.').' I cannot confirm stock at other branches.';

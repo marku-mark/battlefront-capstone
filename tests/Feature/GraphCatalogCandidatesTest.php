@@ -36,24 +36,33 @@ function projectedChatbotPart(string $name, string $type = 'motherboard', ?int $
     return $product;
 }
 
+/** @return array{int, int, string} */
+function projectedChatbotGraphRow(Product $product, int $revision = 2): array
+{
+    return [$product->id, $revision, (string) CatalogProjection::query()->where('product_id', $product->id)->value('content_hash')];
+}
+
 test('graph alternatives require current same type evidence and exclude the seed', function () {
     $seed = projectedChatbotPart('Atlas Board A');
     $candidate = projectedChatbotPart('Atlas Board B');
     $wrongType = projectedChatbotPart('Atlas Processor C', 'processor');
-    Http::fake(['https://graph.example.test/db/neo4j/query/v2' => Http::response(['data' => ['values' => [[$seed->id, 2], [$candidate->id, 2], [$wrongType->id, 2]]]])]);
+    Http::fake(['https://graph.example.test/db/neo4j/query/v2' => Http::response(['data' => ['values' => [
+        projectedChatbotGraphRow($seed), projectedChatbotGraphRow($candidate), projectedChatbotGraphRow($wrongType),
+    ]]])]);
 
     expect(app(GraphCatalogCandidates::class)->ids($seed->id))->toBe([$candidate->id]);
     Http::assertSent(fn (Request $request): bool => $request['accessMode'] === 'Read'
         && $request['parameters']['ids'] === [$seed->id]
         && $request['parameters']['seedRevision'] === 2
-        && str_contains($request['statement'], 'seed.revision'));
+        && $request['parameters']['seedRevisions'] === [['id' => $seed->id, 'revision' => 2, 'source_hash' => projectedChatbotGraphRow($seed)[2]]]
+        && str_contains($request['statement'], 'expected.source_hash = seed.source_hash'));
 });
 
 test('broad recommendations consult current graph evidence beyond lexical matches', function () {
     $seed = projectedChatbotPart('Atlas Motherboard A');
     $candidate = projectedChatbotPart('Helios Board B', categoryId: $seed->category_id);
     $candidate->update(['price' => 4000]);
-    Http::fake(['https://graph.example.test/db/neo4j/query/v2' => Http::response(['data' => ['values' => [[$candidate->id, 2]]]])]);
+    Http::fake(['https://graph.example.test/db/neo4j/query/v2' => Http::response(['data' => ['values' => [projectedChatbotGraphRow($candidate)]]])]);
 
     $answer = app(ChatbotCatalogAdvice::class)->answer('Recommend motherboard under PHP 6000');
 
@@ -70,9 +79,23 @@ test('graph candidates reject stale content revisions and unavailable catalog ro
     $changed->update(['description' => 'Changed approved catalog copy']);
     $inactive->update(['is_active' => false]);
     $draft->componentProfile->update(['review_status' => 'draft']);
-    Http::fake(['https://graph.example.test/db/neo4j/query/v2' => Http::response(['data' => ['values' => [[$changed->id, 2], [$stale->id, 1], [$inactive->id, 2], [$draft->id, 2]]]])]);
+    Http::fake(['https://graph.example.test/db/neo4j/query/v2' => Http::response(['data' => ['values' => [
+        projectedChatbotGraphRow($changed), projectedChatbotGraphRow($stale, 1), projectedChatbotGraphRow($inactive), projectedChatbotGraphRow($draft),
+    ]]])]);
 
     expect(app(GraphCatalogCandidates::class)->ids($seed->id))->toBe([]);
+    Http::assertSentCount(1);
+});
+
+test('graph candidates require a matching remote source hash even when the revision is current', function () {
+    $seed = projectedChatbotPart('Atlas Board A');
+    $stale = projectedChatbotPart('Atlas Board B');
+    $current = projectedChatbotPart('Atlas Board C');
+    Http::fake(['https://graph.example.test/db/neo4j/query/v2' => Http::response(['data' => ['values' => [
+        [$stale->id, 2, str_repeat('a', 64)], projectedChatbotGraphRow($current),
+    ]]])]);
+
+    expect(app(GraphCatalogCandidates::class)->ids($seed->id))->toBe([$current->id]);
     Http::assertSentCount(1);
 });
 
@@ -88,7 +111,7 @@ test('stale graph seed stops retrieval before a request and feature flags preven
 test('similar product advice uses graph candidates without a compatibility claim', function () {
     $seed = projectedChatbotPart('Atlas Board A');
     $candidate = projectedChatbotPart('Helios Board B');
-    Http::fake(['https://graph.example.test/db/neo4j/query/v2' => Http::response(['data' => ['values' => [[$candidate->id, 2]]]])]);
+    Http::fake(['https://graph.example.test/db/neo4j/query/v2' => Http::response(['data' => ['values' => [projectedChatbotGraphRow($candidate)]]])]);
 
     $response = app(ChatbotCatalogAdvice::class)->answer('Alternatives to Atlas Board A');
 
@@ -110,7 +133,7 @@ test('graph outage falls back to available same category alternatives and opens 
 test('web chatbot alternative requests reach the graph retrieval path', function () {
     projectedChatbotPart('Atlas Board A');
     $candidate = projectedChatbotPart('Helios Board B');
-    Http::fake(['https://graph.example.test/db/neo4j/query/v2' => Http::response(['data' => ['values' => [[$candidate->id, 2]]]])]);
+    Http::fake(['https://graph.example.test/db/neo4j/query/v2' => Http::response(['data' => ['values' => [projectedChatbotGraphRow($candidate)]]])]);
 
     $this->postJson('/chatbot', ['message' => 'Similar to Atlas Board A'])->assertOk()
         ->assertJsonPath('source', 'fallback')

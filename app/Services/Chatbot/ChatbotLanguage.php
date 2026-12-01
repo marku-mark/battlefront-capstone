@@ -8,11 +8,18 @@ class ChatbotLanguage
 {
     public const LANGUAGES = ['en', 'hil', 'ceb', 'tl'];
 
+    private const LANGUAGE_NAMES = 'english|hiligaynon|ilonggo|bisaya|cebuano|tagalog|filipino';
+
+    private const LOCAL_REPLY_VERB = '(?:sabat|magsabat|tubag|tubaga|sagot|sagutin|sumagot)(?:\s+(?:mo|ko))?';
+
+    private const LANGUAGE_REQUEST = '/(?|\b(?:please\s+)?(?:(?:answer|reply|respond|speak|use|in|'.self::LOCAL_REPLY_VERB.')(?:\s+(?:po|palihog))?(?:\s+(?:in|sa|lang|using))?|switch\s+to)\s+('.self::LANGUAGE_NAMES.')\b|(?:^|(?<=[.!?]))\s*('.self::LANGUAGE_NAMES.')\s+na lang(?:\s+po)?(?=[\s.!?,]|$))[.!]?/iu';
+
     /** Phrase aliases affect matching only; original messages remain available to entity resolvers. */
     private const ALIASES = [
         '\b(?:walay budget limit|walay limit sa budget|dili na limitahan ang budget|wala nang budget limit|walang budget limit|wala na sang budget limit|wala na limit sa budget)\b' => 'no budget',
         '\b(?:bisan ano nga presyo|kahit anong presyo|bisan ano nga price|bisan unsang presyo)\b' => 'any price',
         '\b(?:bisan unsang brand|kahit anong brand|bisan ano nga brand)\b' => 'any brand',
+        '\b(?:naa moy|may ara kamo|mayroon ba kayong) real[ -]time delivery tracking\b' => 'do you offer real-time delivery tracking',
         '\b(?:may naa|naa|naay|aduna)\s+(?:mo|moy|kamo)\b' => 'available',
         '\b(?:namo|nimo)\s+mo\b' => 'available',
         '\bcpu(?:s)?\b(?!-|\s+(?:cooler|fan|cooling|thermal|paste|holder|stand|case)\b)' => 'processor',
@@ -22,12 +29,12 @@ class ChatbotLanguage
         '\b(?:paano|unsaon) (?:gamitin|gamiton|paggamit) (?:ang |sa )?pc builder templates\b' => 'how do pc builder templates work',
         '\b(?:saan|diin|asa) (?:makikita|makita) (?:ang )?pc builder compatibility (?:results|resulta)\b' => 'where can i view pc builder compatibility results',
         '\b(?:paano|unsaon) (?:makita|pag tan aw|pagtan-aw|pagtan aw) (?:ang |sa )?detalye (?:ng |sang |sa )?produkto\b' => 'how do i view product details',
-        '\b(?:naa moy|may ara kamo|mayroon ba kayong) real[ -]time delivery tracking\b' => 'do you offer real-time delivery tracking',
         '\b(?:paano|unsaon) (?:ko )?(?:makita|pagtan-aw|pagtan aw) (?:ang |sa )?(?:akong |akon |aking )?order (?:history|status)\b' => 'how can i check my order status',
         '\b(?:irekomenda|rekomendahi|rekomendasyon|isugyot|mag recommend|ma suggest|ano ang best|unsa ang best|ano ang maayo)\b' => 'recommend',
         '\b(?:(?:ang|yung|katong) )?(?:mas barato|mas mura)\b' => 'cheaper',
         '\b(?:barato|mura|abot kaya)\b' => 'affordable',
-        '\b(?:ubos sa|ilalom sa|mas mababa sa|mas manubo sa|indi maglapaw sa|dili molapas sa|hindi lalampas sa)\b' => 'under',
+        '\b(?:ubos sa|ilalom sa|mas mababa sa|(?:mas )?manubo sa|indi maglapaw sa|dili molapas sa|hindi lalampas sa)\b' => 'under',
+        '\bwala pang(?=\s+(?:PHP\s*|\x{20B1}\s*)?\d)' => 'under',
         '\b(?:pasok|kasya|sulod) sa (?:budget(?: na| nga)? )?((?:PHP\s*|\x{20B1}\s*)?[\d,]+(?:\.\d{1,2})?)\b' => 'budget up to $1',
         '\bbudget (?:nako|natin|namin|naton) (?:ay|nga|na)?\s*((?:PHP\s*|\x{20B1}\s*)?[\d,]+(?:\.\d{1,2})?)\b' => 'budget up to $1',
         '\b(?:ayaw|dili|indi|huwag|hindi)\s+(?:ug |sang |ng )?(intel|amd|nvidia)\b' => 'not $1',
@@ -60,6 +67,7 @@ class ChatbotLanguage
         '\b(?:paano|pano|paano po|unsaon|paano bala) (?:magbayad|mag bayad|pagbayad|bayaran)\b' => 'how do i pay',
         '\b(?:how (?:can|do) i|can i) (?:pay|settle up)\b' => 'how do i pay',
         '\b(?:paano|unsaon) (?:i )?cancel\b' => 'how to cancel',
+        '\b(?:patakaran|polisiya)(?: (?:ninyo|niyo))? sa (?:pagbabalik|pagsasauli)(?: ng (?:isang )?(?:produkto|item))?\b' => 'return policy',
         '\b(?:pwede|puwede|mahimo) (?:ko )?(?:bang |ba )?(?:i ?balik|ibalik|magbalik)\b' => 'how to return',
         '\b(?:pwede|puwede|mahimo) (?:ko )?(?:bang |ba )?(?:i ?cancel|kanselahin|kanselahon)\b' => 'how to cancel',
         '\b(?:diin kamo dampi|diin kamo|diin ang (?:inyo )?tindahan|asa inyong tindahan|asa mo dapit|saan kayo located|saan ang (?:inyong )?tindahan)\b' => 'store location',
@@ -67,7 +75,7 @@ class ChatbotLanguage
         '\b(?:anong oras|ano nga oras|unsang orasa) (?:kamo |mo |kayo )?(?:magsara|mag sara|mosira|sirado)\b' => 'closing hours',
         '\b(?:ano|unsa) (?:ang )?(?:inyo|inyong) (?:contact|numero|number)\b' => 'contact number',
         '\b(?:(?:do you|does your (?:shop|store)) (?:carry|sell|stock)|have you got|(?:have you )?got any)\b' => 'available',
-        '\b(?:may stock(?: (?:pa|ba))*(?: (?:kayo|kayong|kamo))?(?: (?:ng|sang))?|naay stock(?: sa)?|may ara(?: (?:pa|gid|bala))*(?: kamo)?(?: sang| nga)?|ara kamo(?: sang)?|(?:naa|aduna)(?: pa)?(?: ba)? (?:moy|mo)|(?:meron|mayroon)(?: (?:pa|rin|din))?(?: ba)? (?:kayong|kayo))\b' => 'available',
+        '\b(?:may stock(?: (?:pa|ba))*(?: (?:kayo|kayong|kamo))?(?: (?:ng|sang))?|naay stock(?: sa)?|may ara(?: (?:pa|gid|bala))*(?: kamo)?(?: sang| nga)?|ara kamo(?: sang)?|(?:naa|aduna)(?: pa)?(?: ba)? (?:moy|mo)|(?:meron|mayroon)(?: (?:pa|rin|din))?(?: ba)?(?: po)? (?:kayong|kayo))\b' => 'available',
         '\b(?:merong|mayroong|naay)\b' => 'available',
         '\bmay (.+?) kamo\b' => 'available $1',
         '\bba kayo\b' => 'available',
@@ -147,7 +155,7 @@ class ChatbotLanguage
     public function explicit(string $message): ?string
     {
         $message = $this->withoutNegatedLanguageRequest($message);
-        if (! preg_match_all('/\b(?:answer|reply|respond|speak|use|in|sabat|tubag|sagot|sumagot)(?:\s+(?:in|sa|lang|using))?\s+(english|hiligaynon|ilonggo|bisaya|cebuano|tagalog|filipino)\b/iu', $message, $matches)) {
+        if (! preg_match_all(self::LANGUAGE_REQUEST, $message, $matches)) {
             return null;
         }
 
@@ -161,7 +169,7 @@ class ChatbotLanguage
 
     public function withoutLanguageRequest(string $message): string
     {
-        $cleaned = preg_replace('/\b(?:please\s+)?(?:answer|reply|respond|speak|use|in|sabat|tubag|sagot|sumagot)(?:\s+(?:in|sa|lang|using))?\s+(?:english|hiligaynon|ilonggo|bisaya|cebuano|tagalog|filipino)\b[.!]?/iu', '', $this->withoutNegatedLanguageRequest($message)) ?? $message;
+        $cleaned = preg_replace(self::LANGUAGE_REQUEST, ' ', $this->withoutNegatedLanguageRequest($message)) ?? $message;
         if ($cleaned !== $message && preg_match('/^(?:[\s,;:.!?]|\b(?:and|but|instead|then)\b)*$/iu', $cleaned)) {
             return '';
         }
@@ -171,15 +179,15 @@ class ChatbotLanguage
 
     private function withoutNegatedLanguageRequest(string $message): string
     {
-        return preg_replace('/\b(?:please\s+)?(?:(?:do not|don.t|hindi|dili|indi)\s+(?:(?:answer|reply|respond|speak|use)\s+)?|not\s+)(?:in\s+)?(?:english|hiligaynon|ilonggo|bisaya|cebuano|tagalog|filipino)\b/iu', '', $message) ?? $message;
+        return preg_replace('/\b(?:please\s+)?(?:(?:do not|don.t|hindi|dili|indi)\s+(?:(?:answer|reply|respond|speak|use|switch\s+to|'.self::LOCAL_REPLY_VERB.')\s+)?|not\s+)(?:(?:in|sa)\s+)?(?:'.self::LANGUAGE_NAMES.')\b/iu', '', $message) ?? $message;
     }
 
     public function detect(string $message): ?string
     {
         $patterns = [
-            'hil' => ['may ara', 'ara kamo', 'diin', 'kag', 'sang', 'akon', 'sini', 'subong', 'indi', 'kagina', 'manubo'],
-            'ceb' => ['naa', 'naay', 'aduna', 'moy', 'asa', 'unsa', 'unsaon', 'akong', 'nako', 'inyong', 'karon', 'dili', 'ganiha', 'rekomendahi', 'namo'],
-            'tl' => ['magkano', 'paano', 'nasaan', 'meron', 'merong', 'mayroon', 'mayroong', 'ba kayo', 'aking', 'kayong', 'niyan', 'po', 'hindi', 'irekomenda', 'mura'],
+            'hil' => ['may ara', 'ara kamo', 'diin', 'kag', 'sang', 'akon', 'sini', 'subong', 'indi', 'kagina', 'manubo', 'gid', 'paano bala', 'ko madumduman', 'pangitaa ang'],
+            'ceb' => ['naa', 'naay', 'aduna', 'moy', 'asa', 'unsa', 'unsaon', 'akong', 'nako', 'inyong', 'karon', 'dili', 'ganiha', 'rekomendahi', 'namo', 'gyud', 'hangtod', 'pila diay', 'pwede nimo', 'kahinumdom', 'pangita ug'],
+            'tl' => ['magkano', 'paano', 'nasaan', 'meron', 'merong', 'mayroon', 'mayroong', 'ba kayo', 'aking', 'kayong', 'niyan', 'po', 'hindi', 'irekomenda', 'mura', 'hanggang', 'bukod sa', 'huwag', 'mas mababa', 'stock pa ba ng', 'tingnan natin', 'maghanap ng'],
             'en' => ['how', 'where', 'what', 'which', 'do you', 'have you', 'got any', 'can i', 'recommend', 'suggest', 'compare', 'show me', 'help me', 'something cheaper', 'any other brand'],
         ];
         $scores = preg_match('/\bmay\s+[^.!?]*?\bkamo\b/iu', $message) === 1 ? ['hil' => 2] : [];
@@ -195,7 +203,7 @@ class ChatbotLanguage
         foreach ($patterns as $language => $phrases) {
             foreach ($phrases as $phrase) {
                 if (preg_match('/\b'.preg_quote($phrase, '/').'\b/iu', $message) === 1) {
-                    $weight = in_array($phrase, ['may ara', 'ara kamo', 'diin', 'mayroong', 'merong', 'magkano', 'unsaon', 'rekomendahi', 'namo', 'do you', 'have you', 'got any', 'can i'], true) ? 2 : 1;
+                    $weight = in_array($phrase, ['may ara', 'ara kamo', 'diin', 'mayroong', 'merong', 'magkano', 'unsaon', 'rekomendahi', 'namo', 'do you', 'have you', 'got any', 'can i', 'paano bala'], true) ? 2 : 1;
                     $scores[$language] = ($scores[$language] ?? 0) + $weight;
                 }
             }
@@ -214,6 +222,47 @@ class ChatbotLanguage
     public function select(string $message, ?string $previous = null): string
     {
         return $this->explicit($message) ?? $this->detect($message) ?? (in_array($previous, self::LANGUAGES, true) ? $previous : 'en');
+    }
+
+    public function focusedCatalogRequest(string $message): ?string
+    {
+        $sentences = preg_split('/(?<=[.!?])\s+/u', trim($message)) ?: [];
+        if (count($sentences) < 2 || count($sentences) > 12) {
+            return null;
+        }
+
+        $nonRequestSentences = [
+            'nangita ko og produkto(?: ug gusto ko magkumpara(?: una)?)?',
+            'naghahanap ako ng produkto(?: at gusto kong magkumpara(?: muna)?)?',
+            'nagapangita ako sang produkto(?: kag gusto ko magkumpara(?: anay)?)?',
+            'i have been looking at (?:several )?(?:different )?(?:component|product) categories(?: and the names are easy to mix up)?',
+            'my notes contain greetings and purchasing background(?:, but the actual request below is the part i need answered)?',
+            'please keep the hard constraints intact(?:, use the current battlefront catalog)?(?:, and explain any missing information instead of making a promise about specifications, delivery or availability)?',
+            'do not invent (?:a )?wattage recommendations?(?: without knowing the components)?',
+            'do not (?:assume|infer) that another branch has the same stock',
+        ];
+        $backgroundPattern = '/\A(?:'.implode('|', $nonRequestSentences).')[.!]?\z/iu';
+        $request = null;
+        foreach ($sentences as $sentence) {
+            $canonical = $this->canonical($sentence);
+            if (preg_match('/^(?:please\s+)?(?:show me|find me|list|do you have)\s+/iu', $canonical) === 1) {
+                if ($request !== null) {
+                    return null;
+                }
+                $request = $sentence;
+
+                continue;
+            }
+            if (preg_match($backgroundPattern, $sentence) === 1) {
+                continue;
+            }
+            if (preg_match('/[?;\p{N}\p{Sc}]|\b(?:only|must|needs?|wants?|without|except|exclud\w*|instead of|prefer\w*|avoid|budget|under|below|over|above|branch|at|in|from|near|gaming|editing|wireless|wired|ignore)\b/iu', $sentence)
+                || preg_match('/^(?:for (?:context|background)[,:]|background:|i(?: am|[\x{27}\x{2019}]m) (?:just )?(?:browsing|comparing options)|do not (?:assume|infer|invent|promise)\b)/iu', $sentence) !== 1) {
+                return null;
+            }
+        }
+
+        return $request;
     }
 
     /** @return array{attributes: list<string>, maximum_php: float|null, excluded_brands: list<string>, capacity: string|null} */

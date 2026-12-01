@@ -55,7 +55,7 @@ test('broad discovery merges semantic candidates with successful lexical results
     Http::preventStrayRequests();
     Http::fake([
         'https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent' => Http::response(['embedding' => ['values' => array_fill(0, 768, 1)]]),
-        'https://vectors.example.test/collections/catalog/points/query' => Http::response(['result' => ['points' => [['id' => $semantic->id, 'score' => .65, 'payload' => ['revision' => 1]]]]]),
+        'https://vectors.example.test/collections/catalog/points/query' => Http::response(['result' => ['points' => [['id' => $semantic->id, 'score' => .65, 'payload' => ['revision' => 1, 'source_hash' => $hash]]]]]),
     ]);
     $context = app(ResolveProductContext::class)->execute($query, $semanticMessage);
     expect(array_column($context['products'], 'id'))->toBe([$lexical->id, $semantic->id]);

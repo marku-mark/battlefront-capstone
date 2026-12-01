@@ -260,7 +260,19 @@ test('affirmative language instructions survive negated alternatives', function 
     ['Not in Tagalog; reply in English', 'en'],
     ['Dili English; tubag sa Cebuano', 'ceb'],
     ['Please do not answer in English, but reply in Tagalog instead', 'tl'],
+    ['Tubaga ko sa Cebuano', 'ceb'],
+    ['Magsabat sa Hiligaynon', 'hil'],
+    ['Indi magsabat sa Hiligaynon; reply in Cebuano', 'ceb'],
+    ['Sagutin mo sa Tagalog', 'tl'],
 ]);
+
+test('localized reply requests preserve the catalog need in a mixed-language message', function () {
+    $language = app(ChatbotLanguage::class);
+    $message = 'Show me monitors below PHP 8000. Tubaga ko sa Cebuano.';
+
+    expect($language->select($message, 'en'))->toBe('ceb')
+        ->and($language->withoutLanguageRequest($message))->toBe('Show me monitors below PHP 8000');
+});
 
 test('mixed affirmative and negative language instructions persist without provider calls', function (bool $modelLed) {
     config(['ai_integration.enabled' => $modelLed, 'ai_integration.model_led' => $modelLed]);

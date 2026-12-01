@@ -93,7 +93,8 @@ class CompareChatbotReplies extends Command
                 $answers[$label] = array_map(fn (array $turn): array => ['message' => $turn['message'], 'presentation' => $turn['presentation'] ?? null], $entry['turns']);
             }
             $pairs[] = ['id' => $id, 'language' => $result['language'], 'questions' => $result['questions'] ?? $before['questions'] ?? null, 'pair_hash' => $hash, 'answers' => $answers];
-            $key[$id] = ['candidate' => $candidateLabel, 'pair_hash' => $hash];
+            $key[$id] = ['candidate' => $candidateLabel, 'pair_hash' => $hash,
+                'baseline_hash' => $before['answer_hash'], 'candidate_hash' => $result['answer_hash']];
             $metrics = $summary[$result['language']] ?? ['pairs' => 0, 'reviewed' => 0, 'wins' => 0, 'ties' => 0, 'losses' => 0, 'critical_failures' => 0];
             $metrics['pairs']++;
             $review = $reviews[$id] ?? null;

@@ -20,7 +20,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Ai\Exceptions\AiException;
-use Laravel\Ai\Prompts\AgentPrompt;
 
 beforeEach(fn () => Http::preventStrayRequests());
 
@@ -48,10 +47,9 @@ test('cancellation refunds depend on confirmed payments and exclude private note
 
     $result = app(ChatbotOrchestrationService::class)->respond('Refund status '.$order->reference, $order->user);
 
-    expect($result['message'])->toBe('Refund processing.');
-    ChatbotResponseAgent::assertPrompted(fn (AgentPrompt $prompt): bool => str_contains($prompt->prompt, 'Refund processing')
-        && ! str_contains($prompt->prompt, 'Refund completed') && ! str_contains($prompt->prompt, 'PRIVATE')
-        && ! str_contains($prompt->prompt, 'payment-proofs') && ! str_contains($prompt->prompt, $order->recipient_name));
+    expect($result['message'])->toContain('Refund processing')
+        ->not->toContain('Refund completed', 'PRIVATE', 'payment-proofs', $order->recipient_name);
+    ChatbotResponseAgent::assertNeverPrompted();
 
     app(HandleCustomerReturn::class)->reviewPayment($paymentId, User::factory()->administrator()->create(), 'verified', 'PRIVATE RECONCILIATION NOTE');
     ChatbotResponseAgent::fake(fn () => throw new AiException)->preventStrayPrompts();
@@ -104,7 +102,7 @@ test('physical return refunds distinguish approved recorded and confirmed amount
     $workflow->reviewPayment($paymentId, User::factory()->administrator()->create(), 'verified', 'PRIVATE RECONCILIATION');
     $confirmed = $chat->respond('My refund status '.$order->reference, $order->user);
     expect($confirmed['message'])->toContain('Refund processing', 'Confirmed paid: PHP 40.00', 'Remaining: PHP 40.00')->not->toContain('PRIVATE');
-    ChatbotResponseAgent::assertPrompted(fn (AgentPrompt $prompt): bool => ! str_contains($prompt->prompt, 'PRIVATE') && ! str_contains($prompt->prompt, 'inspection.jpg'));
+    ChatbotResponseAgent::assertNeverPrompted();
     ChatbotIntentAgent::assertNeverPrompted();
 });
 

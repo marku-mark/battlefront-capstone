@@ -26,7 +26,9 @@ class ChatbotMultipartResponse
         }
         $query = $language->withoutStockTiming($query);
         $query = preg_replace('/^(?:price(?: and stock)?|stock|details|specifications) of\s+/iu', '', trim($query)) ?? $query;
-        $query = preg_replace('/^(?:please\s+)?(?:do you have|can i have|i need|i want|i am looking for|looking for|show me|available)\s+/iu', '', trim($query)) ?? $query;
+        $query = preg_replace('/^(?:please\s+)?(?:do you have|can i have|i need|i want|i am looking for|looking for|show me|find|maghanap ng|pangita (?:ug|and)|pangitaa ang|available)\s+(?:(?:a|an)\s+)?/iu', '', trim($query)) ?? $query;
+        $requestPrefix = 'do you have|can i have|i need|i want|show me|find|available|price of|stock of|details of|specifications of';
+        $query = preg_replace('/[.!?]+\s+(?:(?:also|and)\s*[,:]?\s+)?(?=(?:'.$requestPrefix.')\s)/iu', '; ', $query) ?? $query;
         $query = preg_replace('/(\bbetween\s+(?:PHP\s*|\x{20B1}\s*)?[\d,.]+\s*k?)\s+and\s+(?=(?:PHP\s*|\x{20B1}\s*)?\d)/iu', '$1 __price_and__ ', $query) ?? $query;
         $clauses = preg_split('/\s*(?:,(?!\d)|;|\R|&|\s\/\s|\b(?:and|at|kag|ug|og|pati|tsaka)\b)\s*/iu', trim($query, ' ?.!')) ?: [];
         $parts = [];
@@ -35,7 +37,7 @@ class ChatbotMultipartResponse
             if (preg_match('/^(?:not|without|except|exclude|under|below|above|budget)\b/iu', trim($clause))) {
                 return [];
             }
-            $clause = trim(preg_replace('/^(?:available|do you have|show me|price of|stock of|details of|specifications of)\s+/iu', '', $clause) ?? $clause, ' ?.!');
+            $clause = trim(preg_replace('/^(?:'.$requestPrefix.')\s+(?:(?:a|an)\s+)?/iu', '', $clause) ?? $clause, ' ?.!');
             $catalog = app(CatalogSearchIntent::class)->resolveStandalone($clause);
             if ($catalog === null && ! preg_match('/\b(?:recommend|compare|compatible|for|order|payment|refund)\b/iu', $clause)) {
                 $catalog = app(CatalogSearchIntent::class)->resolve($clause);

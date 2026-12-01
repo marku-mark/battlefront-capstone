@@ -39,8 +39,9 @@ class ChatbotFailureRecorder
             }
             $language = in_array($language, ChatbotLanguage::LANGUAGES, true) ? $language : 'und';
             $productIds = $scope === 'public' ? array_slice(array_values(array_unique(array_filter($productIds, fn ($id): bool => is_int($id) && $id > 0))), 0, 6) : [];
-            $names = $productIds === [] ? [] : array_values(Product::query()->customerEligible()->whereIn('id', $productIds)->get(['name'])->map(fn (Product $product): string => $product->name)->all());
-            $sample = $scope === 'public' ? [
+            $captureSample = $scope === 'public' && config('ai_integration.failure_review.samples_enabled', false);
+            $names = ! $captureSample || $productIds === [] ? [] : array_values(Product::query()->customerEligible()->whereIn('id', $productIds)->get(['name'])->map(fn (Product $product): string => $product->name)->all());
+            $sample = $captureSample ? [
                 'question' => $this->sanitize(mb_substr($question, 0, 1000), $names),
                 'answer' => $this->sanitize(mb_substr($answer, 0, 4000), $names),
             ] : null;

@@ -52,7 +52,7 @@ test('returns generated wording from minimized authoritative context', function 
             JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE,
         );
 
-        return $prompt->provider()->name() === 'gemini'
+        return $prompt->provider()->name() === 'chatbot_response'
             && $prompt->timeout === 20
             && str_contains($prompt->prompt, '"Is the Aurelius Link Station available?"')
             && str_contains($prompt->prompt, $encodedContext)
@@ -139,7 +139,7 @@ test('rejects eloquent models before prompting the provider', function () {
     Http::preventStrayRequests();
     ChatbotResponseAgent::fake()->preventStrayPrompts();
 
-    expect(fn () => app(ChatbotAiAdapter::class)->generate('Show my order.', [
+    expect(fn () => app(ChatbotAiAdapter::class)->generate('Show available products.', [
         'customer' => new User,
     ]))->toThrow(
         InvalidArgumentException::class,
@@ -170,9 +170,9 @@ test('uses configured bounded timeout and logs successful request timing', funct
     app(ChatbotAiAdapter::class)->generate('Private customer question', ['knowledge' => []]);
 
     ChatbotResponseAgent::assertPrompted(fn (AgentPrompt $prompt): bool => $prompt->timeout === $expected);
-    Log::shouldHaveReceived('info')->once()->with('Chatbot provider attempt completed.', Mockery::on(fn (array $context): bool => $context['duration_ms'] >= 0 && $context['timeout_seconds'] === $expected && $context['failure'] === null
+    Log::shouldHaveReceived('info')->with('Chatbot provider attempt completed.', Mockery::on(fn (array $context): bool => $context['duration_ms'] >= 0 && $context['timeout_seconds'] === $expected && $context['failure'] === null
         && ! str_contains(json_encode($context), 'Private customer question')
-    ));
+    ))->once();
 })->with([
     'baseline' => [20, 20],
     'trial' => ['30', 30],

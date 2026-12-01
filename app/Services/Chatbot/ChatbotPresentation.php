@@ -25,9 +25,10 @@ class ChatbotPresentation
         if (app(ClassifyChatbotInquiry::class)->containsSensitiveInput($question)) {
             return $presentation;
         }
-        if ($result['category']->value === 'product' && ($context['products'] ?? []) !== [] && ! $presentation['clarification']
+        $productRows = $context['products'] ?? [];
+        if ($result['category']->value === 'product' && is_array($productRows) && $productRows !== [] && ! $presentation['clarification']
             && ! str_contains($result['message'], 'Which product')) {
-            $products = collect($context['products'])->unique('id')->take(6)->values()->all();
+            $products = array_values(collect(array_filter($productRows, 'is_array'))->unique('id')->take(6)->all());
             $intro = $this->withoutProductFields($presentation['intro'], $products, $language);
             $intro = preg_replace('/(?:^|\R)\s*(?:[-*•]|\d+[.)])\s*$/u', '', $intro) ?? $intro;
             $constraints = $context['selection_constraints'] ?? [];

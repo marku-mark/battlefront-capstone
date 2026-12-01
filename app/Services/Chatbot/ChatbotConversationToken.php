@@ -13,22 +13,22 @@ class ChatbotConversationToken
     public function __construct(private ChatbotMemory $memory) {}
 
     /** @param array<string, mixed> $state */
-    public function encode(array $state, string $subject): string
+    public function encode(array $state, string $subject, bool $persist = true): string
     {
-        if ($this->memory->enabled($subject)) {
+        unset($state['last_question']);
+        if ($persist && $this->memory->enabled($subject) && $this->memory->canPersist($state)) {
             try {
                 $reference = $this->memory->save($state, $subject);
+
+                return Crypt::encryptString(json_encode([
+                    'version' => 2,
+                    'subject' => hash('sha256', $subject),
+                    'expires_at' => now()->addMinutes(15)->timestamp,
+                    'state' => $reference ?? [],
+                ], JSON_THROW_ON_ERROR));
             } catch (QueryException) {
                 Log::warning('Chatbot memory unavailable', ['operation' => 'write']);
-                $reference = null;
             }
-
-            return Crypt::encryptString(json_encode([
-                'version' => 2,
-                'subject' => hash('sha256', $subject),
-                'expires_at' => now()->addMinutes(15)->timestamp,
-                'state' => $reference ?? [],
-            ], JSON_THROW_ON_ERROR));
         }
         unset($state['_memory']);
 
@@ -64,9 +64,12 @@ class ChatbotConversationToken
         }
 
         try {
-            return $payload['version'] === 2
+            $state = $payload['version'] === 2
                 ? $this->memory->load($payload['state'], $subject)
                 : $payload['state'];
+            unset($state['last_question']);
+
+            return $state;
         } catch (QueryException) {
             Log::warning('Chatbot memory unavailable', ['operation' => 'read']);
 

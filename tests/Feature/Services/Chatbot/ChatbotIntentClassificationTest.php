@@ -13,7 +13,6 @@ use Illuminate\Support\Facades\Log;
 use Laravel\Ai\Exceptions\AiException;
 use Laravel\Ai\Exceptions\ProviderConnectionException;
 use Laravel\Ai\Exceptions\RateLimitedException;
-use Laravel\Ai\Prompts\AgentPrompt;
 
 beforeEach(fn () => Http::preventStrayRequests());
 
@@ -74,17 +73,15 @@ test('classifier failures clarify without retries or response generation', funct
     Http::assertNothingSent();
 })->with(['timeout', 'rate_limit', 'unavailable']);
 
-test('classifier keeps identifiers and private provider text out of prompts and logs', function () {
+test('classifier declines private order inquiries without a provider request', function () {
     Log::spy();
-    ChatbotIntentAgent::fake([['outcome' => 'supported', 'category' => 'order', 'intent' => 'order_status', 'language' => 'en']])->preventStrayPrompts();
+    ChatbotIntentAgent::fake([])->preventStrayPrompts();
 
-    app(ChatbotAiAdapter::class)->classify('My purchase BF-000045 needs checking');
+    expect(app(ChatbotAiAdapter::class)->classify('My purchase BF-000045 needs checking'))->toBeNull();
 
-    ChatbotIntentAgent::assertPrompted(fn (AgentPrompt $prompt): bool => ! str_contains($prompt->prompt, 'BF-000045')
-        && ! str_contains($prompt->prompt, 'testing-only') && $prompt->timeout === 20 && $prompt->provider()->name() === 'gemini');
-    $safeContext = Mockery::on(fn (array $context): bool => ! str_contains(json_encode($context), 'purchase') && ! str_contains(json_encode($context), 'BF-000045'));
-    Log::shouldHaveReceived('info')->with('Chatbot provider attempt completed.', $safeContext)->once();
-    Log::shouldHaveReceived('info')->with('Chatbot stage finished.', $safeContext)->once();
+    ChatbotIntentAgent::assertNeverPrompted();
+    Log::shouldNotHaveReceived('info', ['Chatbot provider attempt completed.', Mockery::any()]);
+    Http::assertNothingSent();
 });
 
 test('inferred personal orders still require authentication and identification', function () {

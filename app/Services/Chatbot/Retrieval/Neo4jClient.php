@@ -15,15 +15,15 @@ class Neo4jClient
     }
 
     /** @param list<int> $ids
-     * @param list<array{id: int, revision: int}> $seedRevisions
-     * @return list<array{product_id:int,revision:int}> */
+     * @param list<array{id: int, revision: int, source_hash: string}> $seedRevisions
+     * @return list<array{product_id:int,revision:int,source_hash:string}> */
     public function candidates(array $ids, ?int $seedRevision = null, array $seedRevisions = []): array
     {
-        $data = $this->query('MATCH (seed:BattlefrontProduct)-[:HAS_FACT]->(fact:BattlefrontFact)<-[:HAS_FACT]-(p:BattlefrontProduct) WHERE seed.mysql_id IN $ids AND seed.visible = true AND ($seedRevision IS NULL OR seed.revision = $seedRevision) AND (size($seedRevisions) = 0 OR any(expected IN $seedRevisions WHERE expected.id = seed.mysql_id AND expected.revision = seed.revision)) AND p.visible = true AND p.mysql_id <> seed.mysql_id AND (p.component_type = seed.component_type OR (p.component_type IS NULL AND seed.component_type IS NULL)) AND p.product_family = seed.product_family AND p.product_role = seed.product_role WITH p, count(DISTINCT fact) AS relevance RETURN p.mysql_id, p.revision ORDER BY relevance DESC, p.mysql_id LIMIT 20', ['ids' => array_slice(array_values(array_filter($ids, fn ($id): bool => $id > 0)), 0, 20), 'seedRevision' => $seedRevision, 'seedRevisions' => $seedRevisions], true);
+        $data = $this->query('MATCH (seed:BattlefrontProduct)-[:HAS_FACT]->(fact:BattlefrontFact)<-[:HAS_FACT]-(p:BattlefrontProduct) WHERE seed.mysql_id IN $ids AND seed.visible = true AND ($seedRevision IS NULL OR seed.revision = $seedRevision) AND (size($seedRevisions) = 0 OR any(expected IN $seedRevisions WHERE expected.id = seed.mysql_id AND expected.revision = seed.revision AND expected.source_hash = seed.source_hash)) AND p.visible = true AND p.mysql_id <> seed.mysql_id AND (p.component_type = seed.component_type OR (p.component_type IS NULL AND seed.component_type IS NULL)) AND p.product_family = seed.product_family AND p.product_role = seed.product_role WITH p, count(DISTINCT fact) AS relevance RETURN p.mysql_id, p.revision, p.source_hash ORDER BY relevance DESC, p.mysql_id LIMIT 20', ['ids' => array_slice(array_values(array_filter($ids, fn ($id): bool => $id > 0)), 0, 20), 'seedRevision' => $seedRevision, 'seedRevisions' => $seedRevisions], true);
         $result = [];
         foreach ($data['data']['values'] ?? [] as $row) {
-            if (is_numeric($row[0] ?? null) && is_numeric($row[1] ?? null)) {
-                $result[] = ['product_id' => (int) $row[0], 'revision' => (int) $row[1]];
+            if (is_numeric($row[0] ?? null) && is_numeric($row[1] ?? null) && is_string($row[2] ?? null)) {
+                $result[] = ['product_id' => (int) $row[0], 'revision' => (int) $row[1], 'source_hash' => $row[2]];
             }
         }
 

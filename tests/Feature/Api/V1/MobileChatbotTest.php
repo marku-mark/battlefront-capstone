@@ -113,8 +113,10 @@ test('mobile chatbot validates input without invoking the provider', function (a
     [['message' => 'Hello', 'context_token' => str_repeat('a', 16385)], 'context_token'],
 ])->with([true, false]);
 
-test('mobile order answers send only owned minimal facts to Gemini', function () {
-    ChatbotResponseAgent::fake(['Your order is pending.'])->preventStrayPrompts();
+test('mobile order answers render owned facts without calling providers', function (bool $extended) {
+    config(['ai_integration.enabled' => $extended, 'ai_integration.model_led' => $extended, 'ai_integration.full_catalog_pipeline' => $extended]);
+    ChatbotResponseAgent::fake([])->preventStrayPrompts();
+    Http::preventStrayRequests();
     $customer = User::factory()->customer()->create(['name' => 'Private Customer', 'email' => 'private@example.com']);
     $order = Order::factory()->for($customer)->paidWithGCash()->create([
         'recipient_name' => 'Private Recipient', 'contact_number' => '09171234567',
@@ -123,17 +125,14 @@ test('mobile order answers send only owned minimal facts to Gemini', function ()
 
     $response = $this->withToken($customer->createToken('Phone')->plainTextToken)
         ->postJson('/api/v1/chatbot', ['message' => 'What is the status of '.$order->reference.'?'])
-        ->assertOk()->assertJsonPath('data.message', 'Your order is pending.');
+        ->assertOk()->assertJsonPath('data.source', 'fallback');
 
-    ChatbotResponseAgent::assertPrompted(function (AgentPrompt $prompt) use ($order): bool {
-        expect($prompt->prompt)->toContain($order->reference)
-            ->not->toContain('Private Customer', 'private@example.com', 'Private Recipient', '09171234567', 'payment-proofs/', 'payment_method', 'user_id', 'total_amount');
-
-        return true;
-    });
+    expect($response->json('data.message'))->toContain($order->reference, 'Order status: Pending');
+    ChatbotResponseAgent::assertNeverPrompted();
+    Http::assertNothingSent();
     expect(array_keys($response->json('data')))->toBe(['message', 'presentation', 'source', 'context_token', 'language']);
     expect($response->getContent())->not->toContain('Private Recipient', 'payment-proofs/');
-});
+})->with([false, true]);
 
 test('foreign and missing order questions return the same safe fallback without provider calls', function (bool $foreign) {
     ChatbotResponseAgent::fake()->preventStrayPrompts();
@@ -183,7 +182,7 @@ test('mobile unsupported recommendation and sensitive inquiries bypass Gemini', 
 })->with(['Tell me a joke.', 'Recommend a gaming PC for my budget.', 'My password is private-secret']);
 
 test('mobile follow ups requery order payment facts and ownership', function () {
-    ChatbotResponseAgent::fake(['Pending order.', 'Payment verified.'])->preventStrayPrompts();
+    ChatbotResponseAgent::fake([])->preventStrayPrompts();
     $customer = User::factory()->customer()->create();
     $other = User::factory()->customer()->create();
     $order = Order::factory()->for($customer)->paidWithGCash()->create();
@@ -192,13 +191,13 @@ test('mobile follow ups requery order payment facts and ownership', function () 
         ->assertOk()->json('data.context_token');
     $order->update(['payment_status' => PaymentStatus::Verified]);
 
-    $this->postJson('/api/v1/chatbot', ['message' => 'Is my payment verified?', 'context_token' => $context])
-        ->assertOk()->assertJsonPath('data.message', 'Payment verified.');
-    ChatbotResponseAgent::assertPrompted(fn (AgentPrompt $prompt): bool => str_contains($prompt->prompt, '"verified"'));
+    $reply = $this->postJson('/api/v1/chatbot', ['message' => 'Is my payment verified?', 'context_token' => $context])
+        ->assertOk()->assertJsonPath('data.source', 'fallback');
+    expect($reply->json('data.message'))->toContain('Payment status: Verified');
     $order->update(['user_id' => $other->id]);
     $this->postJson('/api/v1/chatbot', ['message' => 'Is my payment verified?', 'context_token' => $context])
         ->assertOk()->assertJsonPath('data.message', "I couldn't find a matching order in your account.");
-    ChatbotResponseAgent::assertPromptedTimes(2);
+    ChatbotResponseAgent::assertNeverPrompted();
 });
 
 test('mobile conversation context rejects expired tampered foreign account device and web scope', function (string $change) {
@@ -222,9 +221,10 @@ test('mobile conversation context rejects expired tampered foreign account devic
         $this->withToken($owner->createToken('Other phone')->plainTextToken);
     }
 
-    $this->postJson('/api/v1/chatbot', ['message' => 'What is its order status?', 'context_token' => $context])
+    $response = $this->postJson('/api/v1/chatbot', ['message' => 'What is its order status?', 'context_token' => $context])
         ->assertOk()->assertJsonPath('data.source', 'fallback');
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    expect($response->json('data.message'))->not->toContain($order->reference);
+    ChatbotResponseAgent::assertNeverPrompted();
 })->with(['expired', 'tampered', 'account', 'device', 'web']);
 
 test('mobile chatbot shares the ten question allowance with web and other devices', function () {
@@ -315,7 +315,7 @@ test('customer context cannot be replayed by a mobile guest', function () {
         'message' => 'What is its order status?', 'context_token' => $context,
     ])->assertOk()->assertJsonPath('data.source', 'fallback');
     expect($response->json('data.message'))->not->toContain($order->reference);
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
 });
 
 test('mobile guests share the five question IP allowance with web guests', function () {

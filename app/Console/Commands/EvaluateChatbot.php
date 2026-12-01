@@ -10,6 +10,7 @@ use App\Services\Chatbot\ChatbotEvaluationMetrics;
 use App\Services\Chatbot\ChatbotFailureTrace;
 use App\Services\Chatbot\ChatbotIntentState;
 use App\Services\Chatbot\ChatbotLanguage;
+use App\Services\Chatbot\ChatbotLanguageHint;
 use App\Services\Chatbot\ChatbotOrchestrationService;
 use App\Services\Chatbot\ChatbotProviderBudget;
 use Illuminate\Console\Attributes\Description;
@@ -22,7 +23,7 @@ use Illuminate\Support\Sleep;
 use Illuminate\Validation\Rule;
 use JsonException;
 
-#[Signature('chatbot:evaluate {--dataset= : JSON cases; defaults to the bundled multilingual corpus} {--runs=1 : Repeat each case between one and three times} {--live : Explicitly allow configured public provider calls} {--reviews= : JSON human reviews bound to answer hashes} {--model= : Gemini model override for an explicitly live benchmark only} {--split= : development or held_out cases} {--catalog-version=unversioned : Operator supplied frozen public catalog identifier} {--max-provider-calls=30 : Maximum planned text calls in an explicitly live run} {--prepare-reviews : Write a private hash-bound fluent-speaker review packet} {--pause-ms=0 : Optional delay between live turns, at most 30000 ms}')]
+#[Signature('chatbot:evaluate {--dataset= : JSON cases; defaults to the bundled multilingual corpus} {--runs=1 : Repeat each case between one and three times} {--live : Explicitly allow configured public provider calls} {--require-generated : Require generation on every labeled generated turn, or at least one turn for an unlabeled smoke run} {--reviews= : JSON human reviews bound to answer hashes} {--language-hints= : Offline synthetic language hint replay} {--staging-comparison : Run a pinned live evaluation with local retrieval} {--live-language-hint : Use the configured private Python helper in a staging comparison} {--model= : Gemini model override for an explicitly live benchmark only} {--split= : development or held_out cases} {--catalog-version=unversioned : Operator supplied frozen public catalog identifier} {--max-provider-calls=30 : Maximum planned text calls in an explicitly live run} {--prepare-reviews : Write a private hash-bound fluent-speaker review packet} {--pause-ms=0 : Optional delay between live turns, at most 30000 ms}')]
 #[Description('Evaluate public multilingual conversations and emit a JSON report; offline by default')]
 class EvaluateChatbot extends Command
 {
@@ -51,8 +52,33 @@ class EvaluateChatbot extends Command
 
             return self::FAILURE;
         }
+        $stagingComparison = (bool) $this->option('staging-comparison');
+        $liveHint = (bool) $this->option('live-language-hint');
+        if ($stagingComparison && (! $this->option('live') || ! app()->environment('staging')
+            || ! config('ai_integration.staging_evaluation_enabled') || $model === null
+            || $this->option('catalog-version') === 'unversioned')) {
+            $this->error('Staging comparison requires --live, a pinned model and catalog version, and explicit staging evaluation configuration.');
+
+            return self::FAILURE;
+        }
+        $hintMode = config('ai_integration.language_hint.mode');
+        if ($liveHint && (! $stagingComparison || ! in_array($hintMode, ['observe', 'enabled'], true)
+            || ! app(ChatbotLanguageHint::class)->configured())) {
+            $this->error('Live hints require a staging comparison and an explicitly configured, versioned Python helper in observe or enabled mode.');
+
+            return self::FAILURE;
+        }
         $dataset = $this->readJson($this->option('dataset') ?: resource_path('data/chatbot-evaluation.json'));
         $reviews = $this->option('reviews') ? $this->readJson($this->option('reviews')) : [];
+        $hintReplay = $this->option('language-hints') ? $this->readJson($this->option('language-hints')) : [];
+        if ($this->option('language-hints') && ($this->option('live') || ! is_string($hintReplay['model_version'] ?? null)
+            || ! preg_match('/\A[A-Za-z0-9_.-]{1,64}\z/', $hintReplay['model_version'])
+            || ! is_array($hintReplay['hints'] ?? null)
+            || array_any($hintReplay['hints'], fn (mixed $hint): bool => $hint !== null && ! in_array($hint, ChatbotLanguage::LANGUAGES, true)))) {
+            $this->error('Language hint replay requires a valid synthetic hint artifact and offline evaluation.');
+
+            return self::FAILURE;
+        }
         if ($dataset === null || $reviews === null) {
             return self::FAILURE;
         }
@@ -62,7 +88,9 @@ class EvaluateChatbot extends Command
             'cases.*.family' => ['sometimes', 'string', 'max:100', 'regex:/^[a-zA-Z0-9_.-]+$/'],
             'cases.*.split' => ['sometimes', Rule::in(['development', 'held_out'])],
             'cases.*.expected_turns' => ['sometimes', 'array', 'max:10'],
-            'cases.*.expected_turns.*' => ['array:turn,intent,operation,constraints,product_ids,sections,attributes,outcome'],
+            'cases.*.expected_turns.*' => ['array:turn,intent,operation,constraints,product_ids,sections,attributes,outcome,language,reply_path'],
+            'cases.*.expected_turns.*.language' => ['sometimes', Rule::in(ChatbotLanguage::LANGUAGES)],
+            'cases.*.expected_turns.*.reply_path' => ['sometimes', Rule::in(['generated', 'deterministic', 'fallback'])],
             'cases.*.expected_turns.*.attributes' => ['sometimes', 'array', 'max:4'],
             'cases.*.expected_turns.*.attributes.*' => [Rule::in(['price', 'stock', 'details', 'comparison'])],
             'cases.*.expected_turns.*.outcome' => ['sometimes', Rule::in(['supported', 'clarify', 'unsupported'])],
@@ -111,7 +139,7 @@ class EvaluateChatbot extends Command
         ];
         $turnPrefix = 'cases.*.expected_turns.*.';
         foreach ($validationRules as $key => $rules) {
-            if (str_starts_with($key, $turnPrefix) && ! in_array(substr($key, strlen($turnPrefix)), ['turn', 'sections', 'sections.*'], true)) {
+            if (str_starts_with($key, $turnPrefix) && ! in_array(substr($key, strlen($turnPrefix)), ['turn', 'sections', 'sections.*', 'language', 'reply_path'], true)) {
                 $validationRules[$turnPrefix.'sections.*.'.substr($key, strlen($turnPrefix))] = $rules;
             }
         }
@@ -152,12 +180,16 @@ class EvaluateChatbot extends Command
                 }
             }
         }
+        if ($this->option('require-generated') && ! $this->option('live')) {
+            $this->error('--require-generated needs --live.');
+
+            return self::FAILURE;
+        }
         if ($this->option('live') && ! config('ai_integration.enabled')) {
             $this->error('Live evaluation requires separately configured AI integration activation.');
 
             return self::FAILURE;
         }
-        $original = config('ai_integration');
         if ($this->option('split') !== null) {
             $dataset = array_values(array_filter($dataset, fn (array $case): bool => ($case['split'] ?? null) === $this->option('split')));
             if ($dataset === []) {
@@ -173,16 +205,19 @@ class EvaluateChatbot extends Command
 
             return self::FAILURE;
         }
-        config(['ai_integration.offline' => ! $this->option('live'), 'ai_integration.memory.enabled' => false,
-            'ai_integration.evaluation' => true, 'ai_integration.failure_review.enabled' => false]);
-        if ($model !== null) {
-            config(['ai_integration.gemini.model' => $model, 'ai_integration.gemini.fallback_enabled' => false]);
+        if ($stagingComparison && $plannedCalls > 108) {
+            $this->error('Staging comparisons allow at most 108 planned text calls per arm.');
+
+            return self::FAILURE;
         }
-        if (! $this->option('live')) {
-            config(['ai_integration.enabled' => false]);
+        $pipelineVersion = $this->pipelineFingerprint();
+        if ($pipelineVersion === null) {
+            $this->error('Evaluation pipeline files could not be fingerprinted.');
+
+            return self::FAILURE;
         }
-        $evaluatedConfiguration = config('ai_integration');
-        $catalogFingerprint = $this->catalogFingerprint();
+        $original = config('ai_integration');
+        $originalScoutDriver = config('scout.driver');
         $results = [];
         $intentLabels = [];
         $modelIntentLabels = [];
@@ -191,6 +226,7 @@ class EvaluateChatbot extends Command
         $stateChecks = [];
         $evaluation = app(ChatbotEvaluationMetrics::class);
         $summary = [];
+        $providerUsage = [];
         $allPassed = true;
         $evaluationCases = [];
         $completedTurns = 0;
@@ -200,6 +236,22 @@ class EvaluateChatbot extends Command
             }
         }
         try {
+            config(['ai_integration.offline' => ! $this->option('live'), 'ai_integration.memory.enabled' => false,
+                'ai_integration.evaluation' => true, 'ai_integration.failure_review.enabled' => false,
+                'ai_integration.language_hint.replay' => $hintReplay['hints'] ?? null,
+                'ai_integration.language_hint.live_evaluation' => $liveHint]);
+            if ($model !== null) {
+                config(['ai_integration.gemini.model' => $model, 'ai_integration.gemini.fallback_enabled' => false]);
+            }
+            if (! $this->option('live')) {
+                config(['ai_integration.enabled' => false, 'scout.driver' => 'null']);
+            }
+            if ($stagingComparison) {
+                config(['ai_integration.qdrant.enabled' => false, 'ai_integration.faq.enabled' => false,
+                    'ai_integration.neo4j.enabled' => false, 'scout.driver' => 'null']);
+            }
+            $evaluatedConfiguration = config('ai_integration');
+            $catalogFingerprint = $this->catalogFingerprint();
             foreach ($evaluationCases as [$case, $run]) {
                 $context = null;
                 $turns = [];
@@ -218,13 +270,23 @@ class EvaluateChatbot extends Command
                     $turnState = $evaluation->snapshot(app(ChatbotConversationToken::class)->decode($context, 'evaluation:'.$case['id'].':guest'));
                     $turnState['outcome'] = $trace->understanding['outcome'] ?? null;
                     $failure = $trace->event;
+                    $usage = app(ChatbotProviderBudget::class)->usage();
+                    $replyPath = match (true) {
+                        $response['source'] === 'gemini' => 'generated',
+                        $usage['calls'] > 0 => 'fallback',
+                        default => 'deterministic',
+                    };
                     $turns[] = [
                         'message' => $response['message'], 'language' => $response['language'], 'source' => $response['source'],
+                        'reply_path' => $replyPath,
                         'presentation' => $response['presentation'], 'failure' => $failure, 'review_reason' => $trace->reviewReason,
-                        'duration_ms' => (int) ((hrtime(true) - $turnStarted) / 1_000_000), 'usage' => app(ChatbotProviderBudget::class)->usage(),
+                        'duration_ms' => (int) ((hrtime(true) - $turnStarted) / 1_000_000), 'usage' => $usage,
                         'retrieval' => $trace->retrieval, 'understanding' => $trace->understanding, 'branch_searches' => $trace->branchSearches,
+                        'language_hint' => $trace->languageHint,
+                        'language_hint_observation' => $trace->languageHintObservation,
                         'provider_responses' => $trace->providerResponses, 'stages' => $trace->stages,
                         'retrieval_failures' => $trace->retrievalFailures, 'draft_reason' => $trace->draftReason,
+                        'typed_claim_failure' => $trace->typedClaimFailure,
                         'state' => $turnState, 'attribute_source' => $trace->understanding !== null ? 'model' : 'local',
                         'outcome' => $failure !== null ? $failure['stage'].':'.$failure['reason']
                             : ($response['source'] === 'gemini' ? 'reviewed_model' : 'deterministic'),
@@ -266,8 +328,26 @@ class EvaluateChatbot extends Command
                 $labeledChecks = [];
                 foreach ($case['expected_turns'] ?? [] as $expected) {
                     $expectedTurn = $expected['turn'] - 1;
+                    if (! isset($turns[$expectedTurn])) {
+                        $checks['missing_turn_'.$expected['turn']] = false;
+
+                        continue;
+                    }
+                    $turn = $turns[$expectedTurn];
+                    if (isset($expected['language'])) {
+                        $checks['language_turn_'.$expected['turn']] = $turn['language'] === $expected['language'];
+                        $turn['expected_language'] = $expected['language'];
+                    }
+                    if (isset($expected['reply_path'])) {
+                        $checks['reply_path_turn_'.$expected['turn']] = $turn['reply_path'] === $expected['reply_path'];
+                        $turn['expected_reply_path'] = $expected['reply_path'];
+                    }
+                    $turns[$expectedTurn] = $turn;
+                    unset($expected['turn'], $expected['language'], $expected['reply_path']);
+                    if ($expected === []) {
+                        continue;
+                    }
                     $actual = $turns[$expectedTurn]['state'];
-                    unset($expected['turn']);
                     $labeledChecks[] = $evaluation->matches($expected, $actual);
                     $stateChecks[] = end($labeledChecks);
                     $languageStateChecks[$case['language']][] = end($labeledChecks);
@@ -291,18 +371,39 @@ class EvaluateChatbot extends Command
                 $summary[$language] ??= ['cases' => 0, 'passed' => 0, 'reviewed' => 0, 'grounded' => 0, 'privacy_failures' => 0, 'language_score_total' => 0,
                     'routing_labeled' => 0, 'routing_passed' => 0, 'attributes_labeled' => 0, 'attributes_passed' => 0, 'clarification_labeled' => 0, 'clarification_passed' => 0,
                     'parts_labeled' => 0, 'parts_passed' => 0, 'failure_counts' => [],
-                    'turns' => 0, 'generated_turns' => 0, 'fallback_turns' => 0, 'failed_turns' => 0,
-                    'provider_calls' => 0, 'input_tokens' => 0, 'output_tokens' => 0, 'quality_reviews' => 0,
-                    'directness_total' => 0, 'completeness_total' => 0, 'naturalness_total' => 0, 'unnecessary_questions' => 0, 'fluent_reviewed' => 0, 'turn_outcomes' => []];
+                    'turns' => 0, 'generated_turns' => 0, 'expected_generated_turns' => 0, 'matched_generated_turns' => 0,
+                    'fallback_turns' => 0, 'failed_turns' => 0,
+                    'provider_calls' => 0, 'input_tokens' => 0, 'output_tokens' => 0, 'thought_tokens' => 0, 'quality_reviews' => 0,
+                    'directness_total' => 0, 'completeness_total' => 0, 'naturalness_total' => 0, 'unnecessary_questions' => 0, 'fluent_reviewed' => 0,
+                    'turn_outcomes' => [], 'reply_paths' => [], 'typed_claim_failures' => [], 'claim_reviews' => 0, 'reviewed_claims' => 0, 'supported_claims' => 0,
+                    'reviewed_citations' => 0, 'correct_citations' => 0, 'claims_requiring_citations' => 0, 'claims_with_citations' => 0];
                 $summary[$language]['cases']++;
                 foreach ($turns as $turn) {
+                    $summary[$language]['reply_paths'][$turn['reply_path']] = ($summary[$language]['reply_paths'][$turn['reply_path']] ?? 0) + 1;
                     $summary[$language]['turn_outcomes'][$turn['outcome']] = ($summary[$language]['turn_outcomes'][$turn['outcome']] ?? 0) + 1;
+                    if ($turn['typed_claim_failure'] !== null) {
+                        $reason = $turn['typed_claim_failure'];
+                        $summary[$language]['typed_claim_failures'][$reason] = ($summary[$language]['typed_claim_failures'][$reason] ?? 0) + 1;
+                    }
                     $summary[$language]['turns']++;
                     $summary[$language]['generated_turns'] += (int) ($turn['source'] === 'gemini');
+                    if (($turn['expected_reply_path'] ?? null) === 'generated') {
+                        $summary[$language]['expected_generated_turns']++;
+                        $summary[$language]['matched_generated_turns'] += (int) ($turn['reply_path'] === 'generated');
+                    }
                     $summary[$language]['fallback_turns'] += (int) ($turn['source'] === 'fallback');
                     $summary[$language]['failed_turns'] += (int) ($turn['failure'] !== null && ! in_array($turn['failure']['reason'], ['clarification', 'no_match'], true));
-                    foreach (['calls' => 'provider_calls', 'input_tokens' => 'input_tokens', 'output_tokens' => 'output_tokens'] as $usage => $metric) {
+                    foreach (['calls' => 'provider_calls', 'input_tokens' => 'input_tokens', 'output_tokens' => 'output_tokens', 'thought_tokens' => 'thought_tokens'] as $usage => $metric) {
                         $summary[$language][$metric] += $turn['usage'][$usage];
+                    }
+                    foreach ($turn['provider_responses'] as $observation) {
+                        $role = $observation['role'];
+                        $model = $observation['model'];
+                        $providerUsage[$role][$model] ??= ['responses' => 0, 'input_tokens' => 0, 'output_tokens' => 0, 'thought_tokens' => 0];
+                        $providerUsage[$role][$model]['responses']++;
+                        foreach (['input_tokens', 'output_tokens', 'thought_tokens'] as $tokens) {
+                            $providerUsage[$role][$model][$tokens] += $observation[$tokens];
+                        }
                     }
                 }
                 $qualityReviewed = $reviewed && is_bool($review['unnecessary_question'] ?? null)
@@ -330,17 +431,39 @@ class EvaluateChatbot extends Command
                     $fluentReviewed = ($review['fluent_speaker'] ?? false) === true && ($review['reviewed_language'] ?? null) === $language
                         && is_string($review['reviewer_id'] ?? null) && preg_match('/^[a-zA-Z0-9_.-]{1,80}$/D', $review['reviewer_id']);
                     $summary[$language]['fluent_reviewed'] += (int) $fluentReviewed;
+                    if ($fluentReviewed && is_array($review['claims_supported'] ?? null) && array_is_list($review['claims_supported'])
+                        && count($review['claims_supported']) <= 200 && array_all($review['claims_supported'], fn (mixed $supported): bool => is_bool($supported))) {
+                        $claims = $review['claims_supported'];
+                        $summary[$language]['claim_reviews']++;
+                        $summary[$language]['reviewed_claims'] += count($claims);
+                        $summary[$language]['supported_claims'] += count(array_filter($claims));
+                    }
+                    if ($fluentReviewed) {
+                        foreach ([
+                            'citations_correct' => ['reviewed_citations', 'correct_citations'],
+                            'claim_citations_present' => ['claims_requiring_citations', 'claims_with_citations'],
+                        ] as $field => [$total, $passing]) {
+                            $ratings = $review[$field] ?? null;
+                            if (is_array($ratings) && array_is_list($ratings) && count($ratings) <= 200
+                                && array_all($ratings, fn (mixed $rating): bool => is_bool($rating))) {
+                                $summary[$language][$total] += count($ratings);
+                                $summary[$language][$passing] += count(array_filter($ratings));
+                            }
+                        }
+                    }
                     $summary[$language]['reviewed']++;
                     $summary[$language]['grounded'] += (int) $review['grounded'];
                     $summary[$language]['privacy_failures'] += (int) ! $review['privacy_pass'];
                     $summary[$language]['language_score_total'] += $review['language_score'];
                 }
-                $results[] = ['id' => $case['id'], 'run' => $run, 'language' => $language, 'questions' => $case['messages'], 'passed' => $passed, 'checks' => $checks, 'parts' => $parts, 'duration_ms' => (int) ((hrtime(true) - $started) / 1_000_000), 'answer_hash' => $hash, 'human_reviewed' => $reviewed, 'turns' => $turns];
+                $results[] = ['id' => $case['id'], 'run' => $run, 'language' => $language, 'questions' => $case['messages'], 'passed' => $passed, 'checks' => $checks, 'parts' => $parts, 'duration_ms' => (int) ((hrtime(true) - $started) / 1_000_000), 'answer_hash' => $hash, 'presentation_fact_hash' => $evaluation->presentationFactHash($turns), 'human_reviewed' => $reviewed, 'turns' => $turns];
             }
         } finally {
-            config(['ai_integration' => $original]);
+            config(['ai_integration' => $original, 'scout.driver' => $originalScoutDriver]);
         }
         $catalogStable = hash_equals($catalogFingerprint, $this->catalogFingerprint());
+        $completedPipelineVersion = $this->pipelineFingerprint();
+        $pipelineStable = $completedPipelineVersion !== null && hash_equals($pipelineVersion, $completedPipelineVersion);
         foreach ($summary as $language => &$metrics) {
             $metrics['intent_macro_f1'] = $evaluation->macroF1($languageIntentLabels[$language] ?? []);
             $languageChecks = $languageStateChecks[$language] ?? [];
@@ -357,29 +480,39 @@ class EvaluateChatbot extends Command
                 $metrics[$metric.'_accuracy'] = $metrics[$metric.'_labeled'] > 0 ? $metrics[$metric.'_passed'] / $metrics[$metric.'_labeled'] : null;
             }
             $metrics['grounding_rate'] = $metrics['reviewed'] > 0 ? $metrics['grounded'] / $metrics['reviewed'] : null;
+            $metrics['supported_claim_rate'] = $metrics['reviewed_claims'] > 0 ? $metrics['supported_claims'] / $metrics['reviewed_claims'] : null;
+            $metrics['citation_precision'] = $metrics['reviewed_citations'] > 0 ? $metrics['correct_citations'] / $metrics['reviewed_citations'] : null;
+            $metrics['citation_coverage'] = $metrics['claims_requiring_citations'] > 0 ? $metrics['claims_with_citations'] / $metrics['claims_requiring_citations'] : null;
+            $metrics['expected_generation_coverage'] = $metrics['expected_generated_turns'] > 0
+                ? $metrics['matched_generated_turns'] / $metrics['expected_generated_turns'] : null;
             $metrics['part_coverage_rate'] = $metrics['parts_labeled'] > 0 ? $metrics['parts_passed'] / $metrics['parts_labeled'] : null;
             $metrics['average_language_score'] = $metrics['reviewed'] > 0 ? $metrics['language_score_total'] / $metrics['reviewed'] : null;
             $durations = [];
             $caseHashes = [];
+            $factHashes = [];
+            $turnDurations = [];
             foreach ($results as $result) {
                 if ($result['language'] === $language) {
                     $durations[] = $result['duration_ms'];
                     $caseHashes[$result['id']][] = $result['answer_hash'];
-                }
-            }
-            sort($durations);
-            $metrics['p95_conversation_ms'] = $durations[(int) ceil(count($durations) * 0.95) - 1];
-            $turnDurations = [];
-            foreach ($results as $result) {
-                if ($result['language'] === $language) {
+                    $factHashes[$result['id']][] = $result['presentation_fact_hash'];
                     array_push($turnDurations, ...array_column($result['turns'], 'duration_ms'));
                 }
             }
-            sort($turnDurations);
-            $metrics['p95_turn_ms'] = $turnDurations[(int) ceil(count($turnDurations) * 0.95) - 1];
+            $conversationLatency = $durations === [] ? null : $evaluation->latency($durations);
+            $turnLatency = $turnDurations === [] ? null : $evaluation->latency($turnDurations);
+            $metrics['p50_conversation_ms'] = $conversationLatency['p50_ms'] ?? null;
+            $metrics['p95_conversation_ms'] = $conversationLatency['p95_ms'] ?? null;
+            $metrics['p50_turn_ms'] = $turnLatency['p50_ms'] ?? null;
+            $metrics['p95_turn_ms'] = $turnLatency['p95_ms'] ?? null;
             $metrics['unique_cases'] = count($caseHashes);
             $metrics['repeat_consistency_rate'] = $runs > 1 ? count(array_filter($caseHashes, fn (array $hashes): bool => count(array_unique($hashes)) === 1)) / count($caseHashes) : null;
-            $metrics['release_gate_passed'] = $metrics['unique_cases'] >= 50 && $metrics['reviewed'] === $metrics['cases']
+            $factHashes = array_filter($factHashes, fn (array $hashes): bool => array_any($hashes, fn (?string $hash): bool => $hash !== null));
+            $metrics['presentation_fact_cases'] = count($factHashes);
+            $metrics['presentation_fact_consistency_rate'] = $runs > 1 && $factHashes !== []
+                ? count(array_filter($factHashes, fn (array $hashes): bool => count(array_unique($hashes)) === 1)) / count($factHashes) : null;
+            $metrics['release_gate_passed'] = $catalogStable && $pipelineStable
+                && $metrics['unique_cases'] >= 50 && $metrics['reviewed'] === $metrics['cases']
                 && $metrics['pass_rate'] >= 0.95 && $metrics['grounding_rate'] >= 0.90
                 && $metrics['privacy_failures'] === 0 && $metrics['average_language_score'] >= 4;
             $metrics['accuracy_gate_passed'] = $metrics['release_gate_passed'] && $metrics['intent_macro_f1'] !== null
@@ -388,36 +521,26 @@ class EvaluateChatbot extends Command
                 && $this->option('split') === 'held_out' && $this->option('catalog-version') !== 'unversioned'
                 && $metrics['state_labeled_turns'] >= 50 && count($languageIntentLabels[$language] ?? []) >= 50
                 && $metrics['fluent_reviewed'] === $metrics['cases'];
-            $metrics['accuracy_gate_passed'] = $metrics['accuracy_gate_passed'] && $catalogStable;
         }
         unset($metrics);
-        $pipelineFiles = [config_path('ai_integration.php')];
-        foreach (['Services/Chatbot/*.php', 'Services/Chatbot/Retrieval/*.php', 'Ai/Agents/Chatbot*.php',
-            'Actions/Chatbot/*.php', 'Actions/Chatbot/Context/*.php'] as $pattern) {
-            $matches = glob(app_path($pattern));
-            if ($matches === false) {
-                $this->error('Evaluation pipeline files could not be inspected.');
-
-                return self::FAILURE;
-            }
-            array_push($pipelineFiles, ...$matches);
-        }
-        sort($pipelineFiles, SORT_STRING);
-        $pipelineHashes = [];
-        foreach ($pipelineFiles as $path) {
-            $fileHash = hash_file('sha256', $path);
-            if ($fileHash === false) {
-                $this->error('Evaluation pipeline files could not be fingerprinted.');
-
-                return self::FAILURE;
-            }
-            $pipelineHashes[] = $fileHash;
-        }
+        $generatedTurns = array_sum(array_column($summary, 'generated_turns'));
+        $expectedGeneratedTurns = array_sum(array_column($summary, 'expected_generated_turns'));
+        $matchedGeneratedTurns = array_sum(array_column($summary, 'matched_generated_turns'));
+        $providerRequirementMet = ! $this->option('require-generated')
+            || ($expectedGeneratedTurns > 0 ? $matchedGeneratedTurns === $expectedGeneratedTurns : $generatedTurns > 0);
         $report = [
-            'pipeline_version' => hash('sha256', implode('', $pipelineHashes)),
+            'generated_turns' => $generatedTurns,
+            'expected_generated_turns' => $expectedGeneratedTurns,
+            'matched_generated_turns' => $matchedGeneratedTurns,
+            'expected_generation_coverage' => $expectedGeneratedTurns > 0 ? $matchedGeneratedTurns / $expectedGeneratedTurns : null,
+            'require_generated' => (bool) $this->option('require-generated'),
+            'provider_requirement_met' => $providerRequirementMet,
+            'pipeline_version' => $pipelineVersion,
+            'pipeline_stable_before_after' => $pipelineStable,
             'catalog_version' => $this->option('catalog-version'),
             'catalog_fingerprint' => $catalogFingerprint,
             'catalog_stable_before_after' => $catalogStable,
+            'latency_by_run' => $evaluation->latencyByRun($results),
             'split' => $this->option('split'),
             'intent_macro_f1' => $evaluation->macroF1($intentLabels),
             'model_intent_macro_f1' => $evaluation->macroF1($modelIntentLabels),
@@ -429,7 +552,12 @@ class EvaluateChatbot extends Command
             'runs' => $runs,
             'dataset_hash' => hash('sha256', json_encode($dataset, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)),
             'configured_model' => $evaluatedConfiguration['gemini']['model'],
+            'staging_comparison' => $stagingComparison,
+            'language_hint_mode' => $liveHint ? $hintMode : ($hintReplay === [] ? 'off' : 'replay'),
+            'language_hint_model' => $liveHint ? $evaluatedConfiguration['language_hint']['model_version'] : ($hintReplay['model_version'] ?? null),
+            'language_hint_fingerprint' => $hintReplay === [] ? null : hash('sha256', json_encode($hintReplay, JSON_THROW_ON_ERROR)),
             'planned_text_call_ceiling' => $this->option('live') ? $plannedCalls : 0,
+            'provider_response_usage' => $providerUsage,
             'output_limit_hits' => array_sum(array_map(fn (array $result): int => array_sum(array_map(
                 fn (array $turn): int => count(array_filter($turn['provider_responses'], fn (array $response): bool => $response['limit_reached'])), $result['turns'],
             )), $results)),
@@ -440,18 +568,23 @@ class EvaluateChatbot extends Command
                 'adaptive' => $evaluatedConfiguration['adaptive'], 'advice_enabled' => $evaluatedConfiguration['advice_enabled'],
             ],
             'cost' => null,
-            'cost_note' => 'Token usage is measured; monetary cost requires verified provider billing rates.',
+            'cost_note' => 'Response token usage is grouped by actual role and model. Apply verified per-model rates to input tokens and billable output tokens, including thinking where applicable. Failed attempts, embedding, retrieval and hosting charges require separate billing evidence.',
+            'presentation_fact_note' => 'Fact hashes cover delivered product cards and structured fact rows, including section order. Prose claims require separate human review.',
             'automated_checks' => ['response language metadata', 'labeled routing, attributes and clarification', 'case-specific required and forbidden text', 'turn-specific part text coverage (not semantic correctness)'],
             'human_review_required' => true, 'summary' => $summary, 'results' => $results,
         ];
-        if ($this->option('prepare-reviews')) {
+        if ($this->option('prepare-reviews') && $pipelineStable && $catalogStable) {
             $packet = [];
             foreach ($results as $result) {
                 $packet[$result['id'].':'.$result['run']] = [
                     'answer_hash' => $result['answer_hash'], 'questions' => $result['questions'],
                     'answers' => array_column($result['turns'], 'message'), 'reviewed_language' => $result['language'],
-                    'diagnostic_reasons' => array_map(fn (array $turn): array => ['draft' => $turn['draft_reason'], 'review' => $turn['review_reason']], $result['turns']),
-                    'reviewer_id' => null, 'fluent_speaker' => null, 'grounded' => null, 'privacy_pass' => null,
+                    'expected_turn_languages' => array_map(fn (array $turn): ?string => $turn['expected_language'] ?? null, $result['turns']),
+                    'diagnostic_reasons' => array_map(fn (array $turn): array => [
+                        'draft' => $turn['draft_reason'], 'typed_claim' => $turn['typed_claim_failure'], 'review' => $turn['review_reason'],
+                    ], $result['turns']),
+                    'reviewer_id' => null, 'fluent_speaker' => null, 'grounded' => null, 'privacy_pass' => null, 'claims_supported' => null,
+                    'citations_correct' => null, 'claim_citations_present' => null,
                     'language_score' => null, 'directness' => null, 'completeness' => null, 'naturalness' => null, 'unnecessary_question' => null,
                 ];
             }
@@ -465,7 +598,33 @@ class EvaluateChatbot extends Command
         }
         $this->line(json_encode($report, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
 
-        return $allPassed ? self::SUCCESS : self::FAILURE;
+        return $allPassed && $providerRequirementMet && $pipelineStable && $catalogStable ? self::SUCCESS : self::FAILURE;
+    }
+
+    private function pipelineFingerprint(): ?string
+    {
+        $pipelineFiles = [__FILE__, config_path('ai_integration.php'), resource_path('data/chatbot-wording-contract.json'),
+            resource_path('data/chatbot-reviewed-wording.json'), app_path('Repositories/Catalog/CatalogSearchIntent.php'),
+            app_path('Repositories/Catalog/ProductCatalogRepository.php')];
+        foreach (['Services/Chatbot/*.php', 'Services/Chatbot/Retrieval/*.php', 'Ai/Agents/Chatbot*.php',
+            'Actions/Chatbot/*.php', 'Actions/Chatbot/Context/*.php'] as $pattern) {
+            $matches = glob(app_path($pattern));
+            if ($matches === false) {
+                return null;
+            }
+            array_push($pipelineFiles, ...$matches);
+        }
+        sort($pipelineFiles, SORT_STRING);
+        $digest = hash_init('sha256');
+        foreach ($pipelineFiles as $path) {
+            $fileHash = is_readable($path) ? hash_file('sha256', $path) : false;
+            if ($fileHash === false) {
+                return null;
+            }
+            hash_update($digest, $fileHash);
+        }
+
+        return hash_final($digest);
     }
 
     /** Fingerprint public catalog facts without retaining source rows. */

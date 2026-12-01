@@ -17,6 +17,13 @@ class ChatbotFailureTrace
 
     public ?string $draftReason = null;
 
+    public ?string $typedClaimFailure = null;
+
+    public ?string $languageHint = null;
+
+    /** @var array{outcome: string, language: string|null, duration_ms: int|null}|null */
+    public ?array $languageHintObservation = null;
+
     /** @var list<array<string, mixed>> */
     public array $retrieval = [];
 
@@ -26,7 +33,7 @@ class ChatbotFailureTrace
     /** @var array<string, mixed>|null */
     public ?array $understanding = null;
 
-    /** @var list<array{role: string, model: string, output_tokens: int, output_limit: int|null, limit_reached: bool}> */
+    /** @var list<array{role: string, model: string, input_tokens: int, output_tokens: int, thought_tokens: int, output_limit: int|null, limit_reached: bool}> */
     public array $providerResponses = [];
 
     /** @var list<array{stage: string, status: string, duration_ms: int}> */
@@ -46,6 +53,9 @@ class ChatbotFailureTrace
         $this->event = null;
         $this->reviewReason = null;
         $this->draftReason = null;
+        $this->typedClaimFailure = null;
+        $this->languageHint = null;
+        $this->languageHintObservation = null;
         $this->retrieval = [];
         $this->branchSearches = [];
         $this->understanding = null;

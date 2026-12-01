@@ -4,6 +4,8 @@ namespace App\Services\Chatbot;
 
 class ChatbotLocalizedResponse
 {
+    public function __construct(private ChatbotReviewedWording $wording) {}
+
     /** Application-owned templates only; never translate arbitrary customer or catalog text.
      * @var array<string, array{string, string, string}>
      */
@@ -116,6 +118,9 @@ class ChatbotLocalizedResponse
     /** @param list<mixed> $protected */
     public function text(string $message, string $language, array $protected = []): string
     {
+        if (config('ai_integration.localization_enabled', true) && ($reviewed = $this->wording->phrase($message, $language)) !== null) {
+            return $reviewed;
+        }
         $index = config('ai_integration.localization_enabled', true) ? array_search($language, ['ceb', 'tl', 'hil'], true) : false;
         if ($index === false) {
             return $message;

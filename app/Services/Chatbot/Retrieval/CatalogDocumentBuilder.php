@@ -9,7 +9,7 @@ class CatalogDocumentBuilder
 {
     /**
      * @return array<string,mixed> */
-    public function build(Product $product, ?string $embeddingModel = null): array
+    public function build(Product $product, ?string $embeddingModel = null, bool $productFocused = false): array
     {
         $product->loadMissing(['category', 'tags', 'componentProfile.currentApprovedRevision']);
         $profile = $product->componentProfile;
@@ -36,10 +36,33 @@ class CatalogDocumentBuilder
             'specification_revision' => $revision?->revision,
             'specifications' => $revision->specifications ?? [],
         ];
-        $text = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
         $description = strip_tags($product->description ?? '');
-        $data['text'] = mb_strcut($text, 0, 1300, 'UTF-8')."\n".mb_strcut($description, 0, 500, 'UTF-8');
-        $data['truncated'] = strlen($text) > 1300 || strlen($description) > 500;
+        if ($productFocused) {
+            $data['document_format'] = 'product-focused-v1';
+            $fields = [
+                'Product' => [$data['name'], 220], 'Model or SKU' => [$data['product_code'], 100],
+                'Category' => [$data['category'], 120], 'Brand' => [$data['brand'], 100],
+                'Tags' => [implode(', ', $data['tags']), 200],
+                'Approved specifications' => [$revision === null ? '' : json_encode($data['specifications'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), 500],
+                'Description' => [$description, 500],
+            ];
+            $lines = [];
+            $truncated = false;
+            foreach ($fields as $label => [$value, $limit]) {
+                $value = trim((string) $value);
+                if ($value !== '') {
+                    $lines[] = $label.': '.mb_strcut($value, 0, $limit, 'UTF-8');
+                    $truncated = $truncated || strlen($value) > $limit;
+                }
+            }
+            $focusedText = implode("\n", $lines);
+            $data['text'] = mb_strcut($focusedText, 0, 1801, 'UTF-8');
+            $data['truncated'] = $truncated || strlen($focusedText) > 1801;
+        } else {
+            $text = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+            $data['text'] = mb_strcut($text, 0, 1300, 'UTF-8')."\n".mb_strcut($description, 0, 500, 'UTF-8');
+            $data['truncated'] = strlen($text) > 1300 || strlen($description) > 500;
+        }
         $data['hash'] = hash('sha256', json_encode($data, JSON_THROW_ON_ERROR));
 
         return $data;

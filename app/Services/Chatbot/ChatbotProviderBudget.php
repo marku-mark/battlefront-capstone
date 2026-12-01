@@ -18,6 +18,9 @@ class ChatbotProviderBudget
 
     private int $prepaidCalls = 0;
 
+    /** @var array{lock: string, minute: string, day: string, tokens: int}|null */
+    private ?array $reviewReservation = null;
+
     private ?float $retrievalStarted = null;
 
     /** @var array<string, mixed> */
@@ -34,6 +37,8 @@ class ChatbotProviderBudget
 
     private int $outputTokens = 0;
 
+    private int $thoughtTokens = 0;
+
     public function reset(): void
     {
         $this->releaseTurn();
@@ -43,39 +48,36 @@ class ChatbotProviderBudget
         $this->memo = [];
         $this->inputTokens = 0;
         $this->outputTokens = 0;
+        $this->thoughtTokens = 0;
         $this->started = microtime(true);
     }
 
-    public function recordUsage(int $inputTokens, int $outputTokens): void
+    public function recordUsage(int $inputTokens, int $outputTokens, int $thoughtTokens = 0): void
     {
         $this->inputTokens += max(0, $inputTokens);
         $this->outputTokens += max(0, $outputTokens);
+        $this->thoughtTokens += max(0, $thoughtTokens);
         $reservation = array_shift($this->reservations);
-        if ($reservation !== null && $inputTokens + $outputTokens > 0) {
-            $this->adjustReservation($reservation, $inputTokens + $outputTokens - $reservation['tokens'], false);
+        if ($reservation !== null && $inputTokens > 0) {
+            $this->adjustReservation($reservation, $inputTokens - $reservation['tokens'], false);
         }
     }
 
-    /** @return array{calls: int, input_tokens: int, output_tokens: int} */
+    /** @return array{calls: int, input_tokens: int, output_tokens: int, thought_tokens: int} */
     public function usage(): array
     {
-        return ['calls' => $this->calls, 'input_tokens' => $this->inputTokens, 'output_tokens' => $this->outputTokens];
+        return ['calls' => $this->calls, 'input_tokens' => $this->inputTokens, 'output_tokens' => $this->outputTokens, 'thought_tokens' => $this->thoughtTokens];
     }
 
-    public function reserve(string $input): bool
+    public function reserve(string $input, ?string $model = null, ?int $maxAttempts = null): bool
     {
         $this->started ??= microtime(true);
         if ($this->remainingSeconds() === 0) {
             return false;
         }
         if ($this->prepaidCalls > 0) {
-            if (strlen($input) > (int) config('ai_integration.gemini.max_input_bytes', 12000)) {
-                return false;
-            }
+            $this->releaseReviewReservation();
             $this->prepaidCalls--;
-            $this->calls++;
-
-            return true;
         }
         try {
             if (Cache::has($this->circuitKey().':open')) {
@@ -84,14 +86,14 @@ class ChatbotProviderBudget
         } catch (\Throwable) {
             return false;
         }
-        if ($this->calls >= max(1, min(3, (int) config('ai_integration.gemini.max_calls', 1)))
+        if ($this->calls >= min($maxAttempts ?? 3, max(1, min(3, (int) config('ai_integration.gemini.max_calls', 1))))
             || microtime(true) - $this->started >= (config('ai_integration.full_catalog_pipeline') ? 25 : (int) config('ai_integration.gemini.deadline_seconds', 15))) {
             return false;
         }
         if (! $this->acquireTurn()) {
             return false;
         }
-        if (! $this->reserveProject($input)) {
+        if (! $this->reserveProject($input, model: $model)) {
             $this->releaseTurn();
 
             return false;
@@ -101,7 +103,7 @@ class ChatbotProviderBudget
         return true;
     }
 
-    public function reserveGrounded(string $input): bool
+    public function reserveGrounded(string $input, ?string $model = null): bool
     {
         $this->started ??= microtime(true);
         try {
@@ -116,18 +118,19 @@ class ChatbotProviderBudget
             || ! $this->acquireTurn()) {
             return false;
         }
-        if (! $this->reserveProject($input, requests: 2)) {
+        if (! $this->reserveProject($input, requests: 2, model: $model)) {
             $this->releaseTurn();
 
             return false;
         }
         $this->calls++;
         $this->prepaidCalls++;
+        $this->reviewReservation = count($this->reservations) > 1 ? array_pop($this->reservations) : null;
 
         return true;
     }
 
-    public function reserveRetry(string $input, int $downstreamCalls = 0): bool
+    public function reserveRetry(string $input, int $downstreamCalls = 0, ?string $model = null): bool
     {
         if ($this->calls + $this->prepaidCalls + $downstreamCalls >= max(1, min(3, (int) config('ai_integration.gemini.max_calls', 3)))) {
             return false;
@@ -135,7 +138,7 @@ class ChatbotProviderBudget
         $prepaid = $this->prepaidCalls;
         $this->prepaidCalls = 0;
         try {
-            return $this->reserve($input);
+            return $this->reserve($input, $model);
         } finally {
             $this->prepaidCalls = $prepaid;
         }
@@ -169,19 +172,22 @@ class ChatbotProviderBudget
 
     public function releaseTurn(): void
     {
-        while ($this->prepaidCalls > 0) {
-            $reservation = array_pop($this->reservations);
-            if ($reservation !== null) {
-                $this->adjustReservation($reservation, -$reservation['tokens'], true);
-            }
-            $this->prepaidCalls--;
-        }
+        $this->releaseReviewReservation();
+        $this->prepaidCalls = 0;
         $this->reservations = [];
         try {
             $this->lease?->release();
         } catch (\Throwable) {
         }
         $this->lease = null;
+    }
+
+    private function releaseReviewReservation(): void
+    {
+        if ($this->reviewReservation !== null) {
+            $this->adjustReservation($this->reviewReservation, -$this->reviewReservation['tokens'], true);
+            $this->reviewReservation = null;
+        }
     }
 
     /** @param array{lock: string, minute: string, day: string, tokens: int} $reservation */
@@ -277,7 +283,7 @@ class ChatbotProviderBudget
         }
     }
 
-    public function recordRoleUsage(string $role, int $inputTokens, int $outputTokens): void
+    public function recordRoleUsage(string $role, int $inputTokens, int $outputTokens, int $thoughtTokens = 0): void
     {
         if (config('ai_integration.evaluation')) {
             return;
@@ -287,10 +293,24 @@ class ChatbotProviderBudget
         }
         try {
             $prefix = 'chatbot:role:'.now()->format('Ymd').':'.$role.':';
-            foreach (['responses' => 1, 'input_tokens' => max(0, $inputTokens), 'output_tokens' => max(0, $outputTokens)] as $metric => $value) {
+            foreach (['responses' => 1, 'input_tokens' => max(0, $inputTokens), 'output_tokens' => max(0, $outputTokens), 'thought_tokens' => max(0, $thoughtTokens)] as $metric => $value) {
                 Cache::add($prefix.$metric, 0, 172800);
                 Cache::increment($prefix.$metric, $value);
             }
+        } catch (\Throwable) {
+        }
+    }
+
+    public function recordRoleAttempt(string $role): void
+    {
+        if (config('ai_integration.evaluation') || ! in_array($role, ['scope', 'response', 'validation'], true)) {
+            return;
+        }
+
+        try {
+            $key = 'chatbot:role:'.now()->format('Ymd').':'.$role.':attempts';
+            Cache::add($key, 0, 172800);
+            Cache::increment($key);
         } catch (\Throwable) {
         }
     }
@@ -326,7 +346,7 @@ class ChatbotProviderBudget
         return $this->reserveProject($input, true);
     }
 
-    private function reserveProject(string $input, bool $embedding = false, int $requests = 1): bool
+    private function reserveProject(string $input, bool $embedding = false, int $requests = 1, ?string $model = null): bool
     {
         $this->retryAfter = 60;
         if (strlen($input) > (int) config('ai_integration.gemini.max_input_bytes', 12000)) {
@@ -337,7 +357,7 @@ class ChatbotProviderBudget
         }
         $legacyPrefix = 'chatbot:quota:'.hash('sha256', (string) config('ai_integration.gemini.project_budget_key', 'battlefront'));
         $area = $embedding ? 'embedding' : 'gemini';
-        $prefix = $legacyPrefix.':model:'.hash('sha256', (string) config('ai_integration.'.$area.'.model'));
+        $prefix = $legacyPrefix.':model:'.hash('sha256', $model ?? (string) config('ai_integration.'.$area.'.model'));
         try {
             return Cache::lock($legacyPrefix.':lock', 3)->get(function () use ($prefix, $legacyPrefix, $area, $embedding, $input, $requests): bool {
                 $minute = $prefix.':'.now()->format('YmdHi');
@@ -350,7 +370,7 @@ class ChatbotProviderBudget
                 $usedRequests = (int) Cache::get($minute.':requests', 0);
                 $daily = (int) Cache::get($day.':requests', 0);
                 $tokens = (int) Cache::get($minute.':tokens', 0);
-                $reservation = $embedding ? strlen($input) + 512 : strlen($input) + 2048 + (int) config('ai_integration.gemini.max_output_tokens', 512);
+                $reservation = $embedding ? strlen($input) + 512 : strlen($input) + 2048;
                 $reservation *= $requests;
                 if ($daily + $requests > (int) config('ai_integration.'.$area.'.requests_per_day')) {
                     $pacific = now()->setTimezone('America/Los_Angeles');

@@ -207,11 +207,10 @@ test('order follow ups recheck payment and ownership and cannot cross accounts',
     $order->update(['user_id' => $otherCustomer->id]);
     $lost = $chat->respond('Is my payment verified?', $customer, $second['context_token'], 'session-a');
 
-    expect($second['message'])->toBe('Verified.')
+    expect($second['message'])->toContain('Payment status: Verified')
         ->and($foreign['source'])->toBe('fallback')
         ->and($lost['source'])->toBe('fallback');
-    ChatbotResponseAgent::assertPrompted(fn (AgentPrompt $prompt): bool => str_contains($prompt->prompt, '"value":"verified"'));
-    ChatbotResponseAgent::assertPromptedTimes(2);
+    ChatbotResponseAgent::assertNeverPrompted();
 });
 
 test('mixed questions resume only the selected topic', function () {
@@ -283,8 +282,8 @@ test('an explicit order reference overrides pronouns and previous order context'
     $first = $chat->respond('Status of '.$firstOrder->reference, $customer, null, 'session-a');
     $second = $chat->respond('Is this order '.$secondOrder->reference.' completed?', $customer, $first['context_token'], 'session-a');
 
-    expect($second['message'])->toBe('Second.');
-    ChatbotResponseAgent::assertPrompted(fn (AgentPrompt $prompt): bool => str_contains($prompt->prompt, $secondOrder->reference) && ! str_contains($prompt->prompt, $firstOrder->reference));
+    expect($second['message'])->toContain($secondOrder->reference)->not->toContain($firstOrder->reference);
+    ChatbotResponseAgent::assertNeverPrompted();
 });
 
 test('an explicit earlier order can be revisited after a FAQ without retaining its facts', function () {
@@ -304,9 +303,8 @@ test('an explicit earlier order can be revisited after a FAQ without retaining i
     $third = $chat->respond('Payment for the earlier order?', $customer, $second['context_token'], 'session-a');
 
     expect($second['message'])->toBe('Pickup orders support Cash (Pay at Pickup), Debit/Credit Card (Pay at Store), Pay online. Delivery orders support Cash on Delivery (COD), Pay online. Pay online uses PayMongo Hosted Checkout for QR Ph, online card, GCash, Maya. New online payments require no receipt or screenshot upload. Confirmation comes from authenticated server processing; a browser return is not proof of payment. Use Continue payment in your saved order when available. Development transactions are test mode only. Route restrictions still apply; use the options offered at checkout. Direct online banking is not offered for new orders.');
-    expect($third['message'])->toBe('Current order payment.');
-    ChatbotResponseAgent::assertPrompted(fn (AgentPrompt $prompt): bool => str_contains($prompt->prompt, 'earlier order') && str_contains($prompt->prompt, 'verified'));
-    ChatbotResponseAgent::assertPromptedTimes(2);
+    expect($third['message'])->toContain($order->reference, 'Payment status: Verified');
+    ChatbotResponseAgent::assertNeverPrompted();
 });
 
 test('an explicit new topic after what about is not rewritten to the previous branch intent', function () {

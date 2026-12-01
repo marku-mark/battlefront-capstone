@@ -25,11 +25,11 @@ class ChatbotPriceIntent
         if (preg_match('/(?:\b(?:USD|EUR|GBP|dollars?|euros?)\b|[\x{24}\x{20AC}\x{A3}])/iu', $message)) {
             $error = 'Battlefront prices are in PHP. Please provide your budget in Philippine pesos.';
         }
-        if (preg_match('/(?:\b(?:under|below|above|over|between|budget)\s+(?:PHP\s*|\x{20B1}\s*)?)-\d/iu', $message)) {
+        if (preg_match('/(?:\b(?:under|below|above|over|between|budget|hanggang|hangtod|hasta)\s+(?:PHP\s*|\x{20B1}\s*)?)-\d/iu', $message)) {
             $error = 'Please provide a non-negative price range in PHP.';
         }
         $query = preg_replace('/\b(?:'.$descending.'|'.$ascending.')\b/u', ' ', $query);
-        $amount = '(?:PHP\s*|\x{20B1}\s*)?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*k?)(?![\p{L}\p{N},.])';
+        $amount = '(?:PHP\s*|\x{20B1}\s*)?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*k?)(?![\p{L}\p{N},]|\.(?!\s|[?!]|$))';
         $minimum = isset($model['minimum_php']) ? $this->money((string) $model['minimum_php']) : null;
         $maximum = isset($model['maximum_php']) ? $this->money((string) $model['maximum_php']) : null;
         $minimumInclusive = is_bool($model['minimum_inclusive'] ?? null) ? $model['minimum_inclusive'] : true;
@@ -43,15 +43,15 @@ class ChatbotPriceIntent
             $minimumInclusive = $maximumInclusive = $hasMinimum = $hasMaximum = true;
             $query = str_replace($match[0], '', $query);
         }
-        foreach (['minimum' => 'above|over|at least', 'maximum' => 'under|below|less than|up to|at most|budget(?: of)?'] as $bound => $words) {
-            if (preg_match('/\b('.$words.')\s+'.$amount.'/iu', $query, $match)) {
+        foreach (['minimum' => 'above|over|at least', 'maximum' => 'under|below|less than|up to|at most|budget(?: of)?|hanggang|hangtod|hasta'] as $bound => $words) {
+            if (preg_match('/\b(?:(?:na|nga)\s+)?('.$words.')\s+'.$amount.'/iu', $query, $match)) {
                 if ($bound === 'minimum') {
                     $minimum = $this->money($match[2]);
                     $minimumInclusive = $match[1] === 'at least';
                     $hasMinimum = true;
                 } else {
                     $maximum = $this->money($match[2]);
-                    $maximumInclusive = in_array($match[1], ['up to', 'at most', 'budget', 'budget of'], true);
+                    $maximumInclusive = in_array($match[1], ['up to', 'at most', 'budget', 'budget of', 'hanggang', 'hangtod', 'hasta'], true);
                     $hasMaximum = true;
                 }
                 $query = str_replace($match[0], '', $query);

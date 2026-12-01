@@ -14,6 +14,13 @@ test('price requests preserve ranges and distinguish strict bounds', function ()
         ->toMatchArray(['sort' => 'desc', 'minimum' => '20000.00', 'maximum' => '30000.00']);
 });
 
+test('regional inclusive budget expressions retain exact Philippine peso limits', function (string $bound) {
+    expect((new ChatbotPriceIntent)->resolve("motherboard {$bound} PHP 5,000?"))
+        ->toMatchArray(['maximum' => '5000.00', 'maximum_inclusive' => true])
+        ->and((new ChatbotPriceIntent)->resolve("motherboard {$bound} PHP -5,000")['error'])->not->toBeNull()
+        ->and((new ChatbotPriceIntent)->resolve("open {$bound} closing time")['maximum'])->toBeNull();
+})->with(['hanggang', 'hangtod', 'hasta']);
+
 test('catalog price extremes use current selling prices across the matching catalog', function () {
     $category = Category::factory()->create(['name' => 'Storage']);
     Product::factory()->available()->for($category)->count(8)->create(['price' => '5000.00', 'discount_price' => null]);
@@ -56,6 +63,9 @@ test('price inquiries tolerate conversational whitespace without losing budget b
     ["laptop at\nmost PHP 30k", ['maximum' => '30000.00', 'maximum_inclusive' => true, 'query' => 'laptop']],
     ["lowest\tprice laptop less  than PHP 30k", ['sort' => 'asc', 'maximum' => '30000.00', 'maximum_inclusive' => false, 'query' => 'laptop']],
     ['laptop budget   of PHP 25k', ['maximum' => '25000.00', 'maximum_inclusive' => true, 'query' => 'laptop']],
+    ['graphics cards under PHP 4,000.', ['maximum' => '4000.00', 'maximum_inclusive' => false]],
+    ['graphics cards up to PHP 4,000.00.', ['maximum' => '4000.00', 'maximum_inclusive' => true]],
+    ['graphics cards under PHP 4,000.999', ['has_maximum' => false]],
 ]);
 
 test('regional budget removal restores products excluded by a prior limit', function (string $message) {

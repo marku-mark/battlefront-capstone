@@ -24,7 +24,8 @@ class ChatbotCatalogSelection
         $comparisonPosition = $intent['position'];
         $reducer = app(ChatbotIntentState::class);
         $intent = $reducer->apply($intent, $previous);
-        $price = $this->prices->resolve($message, $intent);
+        $canonical = app(ChatbotLanguage::class)->canonical($message);
+        $price = $this->prices->resolve($canonical, $intent);
         if (($intent['constraint_updates']['budget'] ?? null) === 'clear') {
             $price['minimum'] = $price['maximum'] = $price['sort'] = null;
             $price['has_minimum'] = $price['has_maximum'] = false;
@@ -58,7 +59,6 @@ class ChatbotCatalogSelection
                 $intent['intent'] = 'branch_availability';
             }
         }
-        $canonical = app(ChatbotLanguage::class)->canonical($message);
         if (preg_match('/^(?:any brand|all brands|remove (?:the )?brand(?: filter)?)[?.!]*$/iu', $canonical)
             && ($previous['category_key'] ?? 'other') === 'other'
             && ($previous['brand'] ?? '') !== ''
@@ -150,7 +150,7 @@ class ChatbotCatalogSelection
                 $query = $classification['product_family'];
             }
             if ($price['cheaper']) {
-                $anchorPrice = (string) ($anchor['discount_price'] ?? $anchor['price']);
+                $anchorPrice = $this->prices->money((string) ($anchor['discount_price'] ?? $anchor['price']));
                 if ($price['maximum'] === null || bccomp($anchorPrice, $price['maximum'], 2) <= 0) {
                     $price['maximum'] = $anchorPrice;
                     $price['maximum_inclusive'] = false;
@@ -197,7 +197,8 @@ class ChatbotCatalogSelection
             $localIds = array_map('intval', $local->modelKeys());
             $rankings = [$localIds];
             $extreme = $price['sort'] !== null;
-            if (! isset($intent['other_than_brand']) && (config('ai_integration.full_catalog_pipeline') || (! $extreme && ($intent['intent'] === 'recommendation' || $intent['use_case'] !== '' || $local->isEmpty())))) {
+            if (! $extreme && ! isset($intent['other_than_brand'])
+                && (config('ai_integration.full_catalog_pipeline') || $intent['intent'] === 'recommendation' || $intent['use_case'] !== '' || $local->isEmpty())) {
                 $semanticFilters = ['product_role' => $constraints['product_role']];
                 if (in_array($intent['category_key'], ['laptop', 'desktop'], true)) {
                     $semanticFilters['product_family'] = $intent['category_key'];

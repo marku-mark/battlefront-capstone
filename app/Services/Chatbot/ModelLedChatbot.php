@@ -25,6 +25,9 @@ class ModelLedChatbot
             return false;
         }
         $boundary = app(ClassifyChatbotInquiry::class);
+        if ($boundary->isPrivateSupport($message)) {
+            return false;
+        }
         $canonical = $this->language->canonical($message);
         $routing = app(RouteChatbotQuery::class)->execute($message);
         if ($routing['category'] === ChatbotQueryCategory::Faq
@@ -59,7 +62,7 @@ class ModelLedChatbot
 
     /** @param array<string, mixed> $state
      * @return array<string, mixed> */
-    public function respond(string $message, array $state, ?User $customer): array
+    public function respond(string $message, array $state, ?User $customer, ?string $languageHint = null): array
     {
         $explicitLanguage = $this->language->explicit($message);
         $trace = app(ChatbotFailureTrace::class);
@@ -127,7 +130,7 @@ class ModelLedChatbot
             }
             if (config('ai_integration.multipart') && (($intent['parts'] ?? []) !== [] || ($intent['parts_overflow'] ?? false))) {
                 $language = $explicitLanguage ?? $state['language_preference'] ?? $this->language->detect($message)
-                    ?? (($intent['language'] ?? 'und') === 'und' ? $language : $intent['language']);
+                    ?? $languageHint ?? (($intent['language'] ?? 'und') === 'und' ? $language : $intent['language']);
                 if ($explicitLanguage !== null) {
                     $state['language_preference'] = $language;
                 }
@@ -170,7 +173,7 @@ class ModelLedChatbot
                 $trace->scope = $intent['outcome'] === 'unsupported' ? 'unsupported' : ($intent['intent'] === 'private' ? 'private' : 'public');
                 $trace->publicScopeConfirmed = $trace->scope === 'public';
                 $language = $explicitLanguage ?? $state['language_preference'] ?? $this->language->detect($message)
-                    ?? ($intent['language'] === 'und' ? $language : $intent['language']);
+                    ?? $languageHint ?? ($intent['language'] === 'und' ? $language : $intent['language']);
                 if ($intent['outcome'] === 'unsupported') {
                     $category = ChatbotQueryCategory::Unsupported;
                     $language = $explicitLanguage ?? $state['language_preference'] ?? $state['language'] ?? $language;

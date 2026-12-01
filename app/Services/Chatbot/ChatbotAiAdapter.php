@@ -2,6 +2,7 @@
 
 namespace App\Services\Chatbot;
 
+use App\Actions\Chatbot\ClassifyChatbotInquiry;
 use App\Ai\Agents\ChatbotEvidenceAgent;
 use App\Ai\Agents\ChatbotIntentAgent;
 use App\Ai\Agents\ChatbotMultipartAnswerAgent;
@@ -37,24 +38,23 @@ class ChatbotAiAdapter
     public function understand(string $message, array $publicState, bool $requiresReviewedDraft = false): ?array
     {
         app(ChatbotFailureTrace::class)->understanding = null;
-        if (config('ai_integration.offline') || app(ChatbotOrchestrationService::class)->containsSensitiveInput($message)) {
+        if (config('ai_integration.offline') || $this->isPrivateInput($message)) {
             return null;
         }
         $prompt = $this->preparePrompt(mb_substr($message, 0, 1000), $publicState);
         $agent = config('ai_integration.multipart') ? new ChatbotMultipartUnderstandingAgent : new ChatbotUnderstandingAgent;
         $budget = app(ChatbotProviderBudget::class);
-        if (! $budget->reserve($prompt."\n".$agent->instructions())) {
-            app(ChatbotFailureTrace::class)->record('budget_exhausted', 'scope');
-
-            return null;
-        }
         $started = hrtime(true);
         $timeout = max(1, min(8, (int) config('ai_integration.gemini.scope_timeout_seconds', 6), $budget->remainingSeconds()));
         $providerMs = null;
         try {
             $response = $this->promptWithFallback($agent, $prompt, 'scope', $timeout, $requiresReviewedDraft ? 2 : 0);
+            if ($response === null) {
+                app(ChatbotFailureTrace::class)->record('budget_exhausted', 'scope');
+
+                return null;
+            }
             $providerMs = (int) ((hrtime(true) - $started) / 1_000_000);
-            $this->logUsage('scope', $response);
             if (! $response instanceof StructuredAgentResponse) {
                 return $this->rejectUnderstanding($budget, $started, $timeout, 'unstructured_response', $providerMs);
             }
@@ -181,11 +181,12 @@ class ChatbotAiAdapter
      */
     public function grounded(string $message, array $context, string $language = 'en', bool $scopeChecked = false): array
     {
-        if (config('ai_integration.offline')) {
+        if (config('ai_integration.offline') || $this->isPrivateInput($message) || array_key_exists('orders', $context)) {
             return ['successful' => false, 'text' => null, 'failure' => 'offline'];
         }
         $renderer = app(ChatbotGroundedResponse::class);
-        $evidence = $renderer->conversationalEvidence($context);
+        $typed = (bool) config('ai_integration.typed_claims');
+        $evidence = $renderer->conversationalEvidence($context, $typed);
         $failure = ['successful' => false, 'text' => null, 'failure' => 'validation_failed'];
         if ($evidence === []) {
             app(ChatbotFailureTrace::class)->record('no_match', 'retrieval');
@@ -193,7 +194,7 @@ class ChatbotAiAdapter
             return $failure;
         }
         if (! $scopeChecked && (int) config('ai_integration.gemini.max_calls', 1) >= 3) {
-            $scope = $this->classify($message, requiresReviewedDraft: (bool) (config('ai_integration.adaptive') || config('ai_integration.model_led') || config('ai_integration.full_catalog_pipeline')));
+            $scope = $this->classify($message, requiresReviewedDraft: (bool) (config('ai_integration.adaptive') || config('ai_integration.model_led') || config('ai_integration.full_catalog_pipeline')), extendedTurn: true);
             if ($scope === null || $scope['outcome'] !== 'supported' || $scope['category'] !== 'product') {
                 if (($scope['outcome'] ?? null) === 'unsupported') {
                     app(ChatbotFailureTrace::class)->scope = 'unsupported';
@@ -207,32 +208,75 @@ class ChatbotAiAdapter
         if (isset($context['interpreted_intent'])) {
             $intent = [...$intent, ...$context['interpreted_intent'], 'language' => $language];
         }
-        $message = (config('ai_integration.model_led') || config('ai_integration.full_catalog_pipeline')) ? mb_substr($message, 0, 1000) : app(PublicChatbotQuery::class)->minimize($message);
-        $message = $message !== '' ? $message : 'product information';
-        $prompt = $this->preparePrompt($message, ['evidence' => $evidence, 'intent' => $intent]);
-        $budget = app(ChatbotProviderBudget::class);
-        if ((config('ai_integration.adaptive') || (config('ai_integration.model_led') || config('ai_integration.full_catalog_pipeline'))) ? ! $budget->reserveGrounded($prompt) : ! $budget->reserve($prompt)) {
-            app(ChatbotFailureTrace::class)->record('budget_exhausted', 'generation');
-
-            return ['successful' => false, 'text' => null, 'failure' => 'budget_exhausted'];
+        $price = $context['selection_constraints']['price'] ?? [];
+        $catalogIntent = $intent['intent'] ?? $intent['focus'] ?? null;
+        $budgetRecommendation = $typed && $catalogIntent === 'recommendation'
+            && ($context['selection_constraints']['use_case'] ?? '') === ''
+            && ($intent['use_case'] ?? '') === '';
+        if (($context['products'] ?? []) !== [] && (($intent['intent'] ?? null) === 'discovery' || $budgetRecommendation)
+            && ($price['sort'] ?? null) === null && (isset($price['minimum']) || isset($price['maximum']))
+            && array_diff($intent['requested_attributes'], ['price', 'stock']) === []) {
+            $intent['presentation'] = 'catalog_cards';
         }
+        if ($typed) {
+            $intent = $this->minimizeTypedIntent($intent);
+            $facts = ['typed_facts' => $renderer->typedFacts($context)];
+        } else {
+            $facts = [];
+        }
+        $message = ! $typed && (config('ai_integration.model_led') || config('ai_integration.full_catalog_pipeline'))
+            ? mb_substr($message, 0, 1000)
+            : app(PublicChatbotQuery::class)->minimize($message);
+        $message = $message !== '' ? $message : 'product information';
+        $promptContext = ['evidence' => $evidence, 'intent' => $intent, ...$facts];
+        $openingOnly = $typed && ! isset($context['parts']) && ($intent['presentation'] ?? null) === 'catalog_cards';
+        $prompt = $this->preparePrompt($message, $openingOnly ? array_diff_key($promptContext, ['typed_facts' => true]) : $promptContext);
+        $budget = app(ChatbotProviderBudget::class);
         $started = hrtime(true);
-        $reviewAllowance = (config('ai_integration.adaptive') || (config('ai_integration.model_led') || config('ai_integration.full_catalog_pipeline'))) ? (config('ai_integration.full_catalog_pipeline') ? 5 : (int) config('ai_integration.gemini.validation_timeout_seconds', 5)) : 0;
+        $reviewRequired = $typed || config('ai_integration.adaptive') || config('ai_integration.model_led') || config('ai_integration.full_catalog_pipeline') || config('ai_integration.gemini.validation_enabled');
+        $reviewAllowance = $reviewRequired ? (config('ai_integration.full_catalog_pipeline') ? 5 : (int) config('ai_integration.gemini.validation_timeout_seconds', 5)) : 0;
         $responseTimeout = max(1, min(60, (config('ai_integration.full_catalog_pipeline') ? 8 : (int) config('ai_integration.gemini.response_timeout_seconds', 9)), $budget->remainingSeconds() - $reviewAllowance));
         $currentStage = 'generation';
         $stageStarted = hrtime(true);
         $providerStarted = null;
         $providerMs = null;
         try {
-            $agent = isset($context['parts']) ? new ChatbotMultipartAnswerAgent : new ChatbotEvidenceAgent;
+            $examples = config('ai_integration.localization_enabled', true) ? app(ChatbotReviewedWording::class)->examples($language) : [];
+            $agent = isset($context['parts']) ? new ChatbotMultipartAnswerAgent([], $examples)
+                : new ChatbotEvidenceAgent(array_keys($evidence), $examples, openingOnly: $openingOnly);
             $providerStarted = hrtime(true);
-            $response = $this->promptWithFallback($agent, $prompt, 'response', $responseTimeout);
+            $response = $this->promptWithFallback($agent, $prompt, 'response', $responseTimeout, fundReview: $reviewAllowance > 0);
             $providerMs = (int) ((hrtime(true) - $providerStarted) / 1_000_000);
-            $this->logUsage('response', $response);
-            $natural = $response instanceof StructuredAgentResponse && (array_key_exists('answer', $response->structured) || isset($context['parts']));
-            $text = $response instanceof StructuredAgentResponse
-                ? (isset($context['parts']) ? $renderer->multipartDraft($context, $response->structured)
-                    : ($natural ? $renderer->draft($evidence, $response->structured, $intent) : $renderer->render($renderer->evidence($context), $response->structured))) : null;
+            if ($response === null) {
+                $this->recordStage($budget, 'generation', $stageStarted, $providerMs, 'budget_exhausted');
+                app(ChatbotFailureTrace::class)->record('budget_exhausted', 'generation');
+
+                return ['successful' => false, 'text' => null, 'failure' => 'budget_exhausted'];
+            }
+            $draft = $response instanceof StructuredAgentResponse ? $response->structured : null;
+            if ($openingOnly && $draft !== null) {
+                $draft = count($draft) === 2 && array_key_exists('answer', $draft) && array_key_exists('evidence_ids', $draft)
+                    ? [...$draft, 'claims' => []]
+                    : null;
+            }
+            $multipart = isset($context['parts']);
+            $natural = $draft !== null && (array_key_exists('answer', $draft) || $multipart);
+            $claimFailure = $typed && ! $multipart
+                ? ($draft === null || count($draft) !== 3 ? 'invalid_shape' : $renderer->typedClaimFailure($draft, $facts['typed_facts']))
+                : null;
+            if ($claimFailure !== null) {
+                $trace = app(ChatbotFailureTrace::class);
+                $trace->draftReason = 'invalid_typed_claims';
+                $trace->typedClaimFailure = $claimFailure;
+                $text = null;
+            } else {
+                $text = match (true) {
+                    $draft === null => null,
+                    $multipart => $renderer->multipartDraft($context, $draft, $typed),
+                    $natural => $renderer->draft($evidence, array_diff_key($draft, $typed ? ['claims' => true] : []), $intent),
+                    default => $renderer->render($renderer->evidence($context), $draft),
+                };
+            }
             if ($text === null) {
                 $this->recordStage($budget, 'generation', $stageStarted, $providerMs, 'invalid_draft');
                 app(ChatbotFailureTrace::class)->record('validation_failed', 'generation');
@@ -240,24 +284,23 @@ class ChatbotAiAdapter
                 return $failure;
             }
             $this->recordStage($budget, 'generation', $stageStarted, $providerMs);
-            if ($natural || config('ai_integration.full_catalog_pipeline') || config('ai_integration.gemini.validation_enabled')) {
+            if ($natural || $reviewRequired) {
                 $stageStarted = hrtime(true);
                 $currentStage = 'validation';
                 $providerMs = null;
                 $providerStarted = null;
-                $review = $this->preparePrompt($message, ['evidence' => $evidence, 'intent' => $intent, 'answer' => $text]);
-                if ($budget->remainingSeconds() === 0 || ! $budget->reserve($review)) {
+                $review = $this->preparePrompt($message, [...$promptContext, 'answer' => $text, ...($typed ? ['draft' => $draft] : [])]);
+                $providerStarted = hrtime(true);
+                $verdict = $this->promptWithFallback(new ChatbotValidationAgent, $review, 'validation', min(60, (config('ai_integration.full_catalog_pipeline') ? 10 : (int) config('ai_integration.gemini.validation_timeout_seconds', 20)), $budget->remainingSeconds()));
+                $providerMs = (int) ((hrtime(true) - $providerStarted) / 1_000_000);
+                if ($verdict === null) {
                     $this->recordStage($budget, 'validation', $stageStarted, $providerMs, 'budget_exhausted');
                     app(ChatbotFailureTrace::class)->record('budget_exhausted', 'validation');
 
                     return $failure;
                 }
-                $providerStarted = hrtime(true);
-                $verdict = $this->promptWithFallback(new ChatbotValidationAgent, $review, 'validation', max(1, min(60, (config('ai_integration.full_catalog_pipeline') ? 10 : (int) config('ai_integration.gemini.validation_timeout_seconds', 20)), $budget->remainingSeconds())));
-                $providerMs = (int) ((hrtime(true) - $providerStarted) / 1_000_000);
-                $this->logUsage('validation', $verdict);
                 $reviewData = $verdict instanceof StructuredAgentResponse ? $verdict->structured : [];
-                $legacyApproval = $reviewData === ['verdict' => 'approve'];
+                $legacyApproval = ! $typed && $reviewData === ['verdict' => 'approve'];
                 $validReview = Validator::make(['review' => $reviewData], [
                     'review' => ['required', 'array:verdict,reason'],
                     'review.verdict' => ['required', Rule::in(['approve', 'reject'])],
@@ -290,6 +333,38 @@ class ChatbotAiAdapter
 
             return ['successful' => false, 'text' => null, 'failure' => $details['failure']];
         }
+    }
+
+    /** @param array<string, mixed> $intent
+     * @return array<string, mixed> */
+    private function minimizeTypedIntent(array $intent): array
+    {
+        $publicQuery = app(PublicChatbotQuery::class);
+        $minimizeTerms = fn (array $terms): array => array_values(array_filter(array_map($publicQuery->minimize(...), $terms)));
+        if (isset($intent['excluded_terms'])) {
+            $intent['excluded_terms'] = $minimizeTerms($intent['excluded_terms']);
+        }
+        if (isset($intent['resolved_constraints'])) {
+            $constraints = $intent['resolved_constraints'];
+            unset($constraints['search_query']);
+            foreach (['brand', 'use_case'] as $field) {
+                if (isset($constraints[$field])) {
+                    $constraints[$field] = $publicQuery->minimize($constraints[$field]);
+                }
+            }
+            if (isset($constraints['capacity']) && preg_match('/^\d+(?:\.\d+)?\s*(?:MB|GB|TB)$/iD', $constraints['capacity']) !== 1) {
+                unset($constraints['capacity']);
+            }
+            if (isset($constraints['excluded_brands'])) {
+                $constraints['excluded_brands'] = $minimizeTerms($constraints['excluded_brands']);
+            }
+            $intent['resolved_constraints'] = $constraints;
+        }
+        if (isset($intent['parts'])) {
+            $intent['parts'] = array_map($this->minimizeTypedIntent(...), $intent['parts']);
+        }
+
+        return $intent;
     }
 
     /** @param array<string, mixed> $context
@@ -347,11 +422,12 @@ class ChatbotAiAdapter
         return $name;
     }
 
-    private function promptWithFallback(ChatbotUnderstandingAgent|ChatbotEvidenceAgent|ChatbotIntentAgent|ChatbotValidationAgent|ChatbotResponseAgent $agent, string $prompt, string $role, int $timeout, int $downstreamCalls = 0): AgentResponse
+    private function promptWithFallback(ChatbotUnderstandingAgent|ChatbotEvidenceAgent|ChatbotIntentAgent|ChatbotValidationAgent|ChatbotResponseAgent $agent, string $prompt, string $role, int $timeout, int $downstreamCalls = 0, bool $fundReview = false, bool $singleAttempt = false): ?AgentResponse
     {
         $primary = (string) config('ai_integration.gemini.model');
         $models = [$primary];
-        if (config('ai_integration.gemini.fallback_enabled')) {
+        $allowFallback = ! $singleAttempt && config('ai_integration.gemini.fallback_enabled');
+        if ($allowFallback) {
             foreach ((array) config('ai_integration.gemini.fallback_models', []) as $model) {
                 if (in_array($model, ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite'], true)) {
                     $models[] = $model;
@@ -359,27 +435,41 @@ class ChatbotAiAdapter
             }
         }
         $budget = app(ChatbotProviderBudget::class);
+        $input = $prompt."\n".$agent->instructions();
         $started = microtime(true);
         $attempted = false;
+        $eligibleModel = false;
         $last = null;
         foreach (array_values(array_unique($models)) as $model) {
             $cooldownKey = 'chatbot:model:cooldown:'.hash('sha256', $model.'|'.(string) (config('ai_integration.gemini.'.$role.'_key') ?: config('ai.providers.gemini.key')));
-            if (config('ai_integration.gemini.fallback_enabled') && Cache::has($cooldownKey)) {
+            if ($allowFallback && Cache::has($cooldownKey)) {
                 continue;
             }
+            $eligibleModel = true;
             $remaining = min($budget->remainingSeconds(), (int) ceil($timeout - (microtime(true) - $started)));
-            if ($remaining < 1 || ($attempted && ! $budget->reserveRetry($prompt, $downstreamCalls))) {
+            if ($remaining < 1) {
+                break;
+            }
+            $reserved = match (true) {
+                $attempted => $budget->reserveRetry($input, $downstreamCalls, $model),
+                $fundReview => $budget->reserveGrounded($input, $model),
+                default => $budget->reserve($input, $model, $singleAttempt ? 1 : null),
+            };
+            if (! $reserved) {
                 break;
             }
             $attempted = true;
+            $budget->recordRoleAttempt($role);
             try {
                 $response = $agent->prompt($prompt, provider: $this->roleProvider($role), model: $model, timeout: $remaining);
                 $response->meta->model ??= $model;
+                $this->logUsage($role, $response);
                 $attributes = (new \ReflectionClass($agent))->getAttributes(MaxTokens::class);
                 $limit = $attributes !== [] ? $attributes[0]->newInstance()->value : null;
                 $trace = app(ChatbotFailureTrace::class);
                 if (count($trace->providerResponses) < 3) {
                     $trace->providerResponses[] = ['role' => $role, 'model' => $model,
+                        'input_tokens' => (int) $response->usage->promptTokens, 'thought_tokens' => $response->usage->reasoningTokens,
                         'output_tokens' => (int) $response->usage->completionTokens, 'output_limit' => $limit,
                         'limit_reached' => $limit !== null && $response->usage->completionTokens >= $limit];
                 }
@@ -388,9 +478,8 @@ class ChatbotAiAdapter
             } catch (Throwable $exception) {
                 $budget->recordFailedAttempt();
                 $details = $this->failureDetails($exception);
-                $switchable = in_array($details['failure'], ['rate_limited', 'provider_overloaded'], true)
-                    || ($details['status'] !== null && $details['status'] >= 500 && $details['status'] <= 599);
-                if (! config('ai_integration.gemini.fallback_enabled') || ! $switchable) {
+                $switchable = in_array($details['failure'], ['rate_limited', 'provider_overloaded'], true);
+                if (! $allowFallback || ! $switchable) {
                     throw $exception;
                 }
                 $last = $exception;
@@ -405,25 +494,31 @@ class ChatbotAiAdapter
             }
         }
 
-        throw $last ?? RateLimitedException::forProvider('gemini');
+        if ($last !== null || ! $eligibleModel) {
+            throw $last ?? RateLimitedException::forProvider('gemini');
+        }
+
+        return null;
     }
 
     private function logUsage(string $role, AgentResponse $response): void
     {
-        app(ChatbotProviderBudget::class)->recordUsage((int) $response->usage->promptTokens, (int) $response->usage->completionTokens);
-        app(ChatbotProviderBudget::class)->recordRoleUsage($role, (int) $response->usage->promptTokens, (int) $response->usage->completionTokens);
+        $budget = app(ChatbotProviderBudget::class);
+        $budget->recordUsage((int) $response->usage->promptTokens, (int) $response->usage->completionTokens, $response->usage->reasoningTokens);
+        $budget->recordRoleUsage($role, (int) $response->usage->promptTokens, (int) $response->usage->completionTokens, $response->usage->reasoningTokens);
         Log::info('Chatbot provider usage.', [
             'role' => $role,
             'model' => $response->meta->model ?? (string) config('ai_integration.gemini.model'),
             'input_tokens' => $response->usage->promptTokens,
             'output_tokens' => $response->usage->completionTokens,
+            'thought_tokens' => $response->usage->reasoningTokens,
         ]);
     }
 
     /** @return array{outcome: string, category: string, intent: string, language: string}|null */
-    public function classify(string $message, bool $requiresReviewedDraft = false): ?array
+    public function classify(string $message, bool $requiresReviewedDraft = false, bool $extendedTurn = false): ?array
     {
-        if (config('ai_integration.offline')) {
+        if (config('ai_integration.offline') || $this->isPrivateInput($message)) {
             return null;
         }
         $agent = new ChatbotIntentAgent;
@@ -433,7 +528,6 @@ class ChatbotAiAdapter
         $providerMs = null;
         $reason = 'invalid_classification';
         try {
-            $message = preg_replace('/\bbf[\s\W_]*\d+\b/iu', '[order reference]', $message) ?? $message;
             if (config('ai_integration.enabled')) {
                 $message = app(PublicChatbotQuery::class)->minimize($message);
                 if ($message === '') {
@@ -448,17 +542,20 @@ class ChatbotAiAdapter
                 }
             }
             $prompt = $this->preparePrompt($message, ['allowed_intents' => $allowed]);
-            $routeModels = config('ai_integration.enabled') || config('ai_integration.gemini.fallback_enabled');
-            if ($routeModels && ! $budget->reserve($prompt)) {
-                return null;
-            }
             $providerStarted = hrtime(true);
-            $response = $routeModels
-                ? $this->promptWithFallback($agent, $prompt, 'scope', min($agent->timeout(), config('ai_integration.adaptive') ? 4 : $agent->timeout(), $budget->remainingSeconds()), $requiresReviewedDraft ? 2 : 0)
-                : $agent->prompt($prompt);
+            $response = $this->promptWithFallback(
+                $agent,
+                $prompt,
+                'scope',
+                min($agent->timeout(), config('ai_integration.adaptive') ? 4 : $agent->timeout(), $budget->remainingSeconds()),
+                $requiresReviewedDraft ? 2 : 0,
+                singleAttempt: ! $extendedTurn && ! config('ai_integration.enabled'),
+            );
             $providerMs = (int) ((hrtime(true) - $providerStarted) / 1_000_000);
-            if ($routeModels) {
-                $this->logUsage('scope', $response);
+            if ($response === null) {
+                $reason = 'budget_exhausted';
+
+                return null;
             }
             if (! $response instanceof StructuredAgentResponse) {
                 $this->logAttempt($started, $agent->timeout(), 'invalid_classification');
@@ -500,7 +597,7 @@ class ChatbotAiAdapter
             return null;
         } finally {
             if ($providerStarted !== null) {
-                $this->recordStage($budget, 'scope', $providerStarted, $providerMs ?? (int) ((hrtime(true) - $providerStarted) / 1_000_000), $reason);
+                $this->recordStage($budget, 'scope', $started, $providerMs ?? (int) ((hrtime(true) - $providerStarted) / 1_000_000), $reason);
             }
         }
     }
@@ -513,32 +610,31 @@ class ChatbotAiAdapter
      */
     public function generate(string $prompt, array $context, string $language = 'en'): array
     {
-        if (config('ai_integration.offline')) {
+        if (config('ai_integration.offline') || $this->isPrivateInput($prompt) || array_key_exists('orders', $context)) {
             return ['successful' => false, 'text' => null, 'failure' => 'offline'];
         }
         $preparedPrompt = $this->preparePrompt($prompt, $context);
         $agent = new ChatbotResponseAgent($language);
-        $remaining = app(ChatbotProviderBudget::class)->remainingSeconds();
-        if ($remaining === 0) {
+        $budget = app(ChatbotProviderBudget::class);
+        $timeout = min($agent->timeout(), $budget->remainingSeconds());
+        if ($timeout === 0) {
             return ['successful' => false, 'text' => null, 'failure' => 'timeout'];
         }
         $started = hrtime(true);
 
         try {
-            if (config('ai_integration.gemini.fallback_enabled')) {
-                if (! app(ChatbotProviderBudget::class)->reserve($preparedPrompt)) {
-                    return ['successful' => false, 'text' => null, 'failure' => 'budget_exhausted'];
-                }
-                $response = $this->promptWithFallback($agent, $preparedPrompt, 'response', min($agent->timeout(), $remaining));
-                $this->logUsage('response', $response);
-                $text = trim($response->text);
-            } else {
-                $text = trim($agent->prompt($preparedPrompt, timeout: min($agent->timeout(), $remaining))->text);
+            $response = $this->promptWithFallback($agent, $preparedPrompt, 'response', $timeout, singleAttempt: true);
+            if ($response === null) {
+                app(ChatbotFailureTrace::class)->record('budget_exhausted', 'generation');
+
+                return ['successful' => false, 'text' => null, 'failure' => 'budget_exhausted'];
             }
+            $text = trim($response->text);
         } catch (Throwable $exception) {
             $details = $this->failureDetails($exception);
             app(ChatbotFailureTrace::class)->record($details['failure'], 'generation');
-            $this->logAttempt($started, $agent->timeout(), $details['failure'], $details['status'], $exception::class);
+            $budget->recordFailure();
+            $this->logAttempt($started, $timeout, $details['failure'], $details['status'], $exception::class);
 
             return [
                 'successful' => false,
@@ -549,7 +645,7 @@ class ChatbotAiAdapter
 
         if ($text === '') {
             app(ChatbotFailureTrace::class)->record('empty_response', 'generation');
-            $this->logAttempt($started, $agent->timeout(), 'empty_response');
+            $this->logAttempt($started, $timeout, 'empty_response');
 
             return [
                 'successful' => false,
@@ -558,13 +654,21 @@ class ChatbotAiAdapter
             ];
         }
 
-        $this->logAttempt($started, $agent->timeout());
+        $budget->recordSuccess();
+        $this->logAttempt($started, $timeout);
 
         return [
             'successful' => true,
             'text' => $text,
             'failure' => null,
         ];
+    }
+
+    private function isPrivateInput(string $message): bool
+    {
+        $boundary = app(ClassifyChatbotInquiry::class);
+
+        return $boundary->containsSensitiveInput($message) || $boundary->isPrivateSupport($message);
     }
 
     /** @return array{failure: string, status: int|null} */
@@ -600,7 +704,7 @@ class ChatbotAiAdapter
     {
         $context = [
             'provider' => 'gemini',
-            'model' => config('ai_integration.enabled') ? (string) config('ai_integration.gemini.model') : 'gemini-3.5-flash-lite',
+            'model' => (string) config('ai_integration.gemini.model'),
             'duration_ms' => (int) round((hrtime(true) - $started) / 1_000_000),
             'timeout_seconds' => $timeout,
             'failure' => $failure,

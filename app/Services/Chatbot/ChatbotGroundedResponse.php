@@ -6,14 +6,151 @@ use Illuminate\Support\Facades\Log;
 
 class ChatbotGroundedResponse
 {
+    public const int MAX_EVIDENCE_IDS = 6;
+
+    public const int MAX_CLAIMS = 12;
+
+    private const string CURRENCY_AMOUNT = '/(?:PHP|\x{20B1})\s*([\d,]+(?:\.\d{1,2})?)/iu';
+
+    /**
+     * @param  array<string, mixed>  $context
+     * @return array<string, array<string, string>>
+     */
+    public function typedFacts(array $context): array
+    {
+        $facts = [];
+        if (isset($context['parts'])) {
+            foreach ($context['parts'] as $part) {
+                foreach ($this->typedFacts($part['context']) as $id => $fields) {
+                    $facts[$part['id'].':'.$id] = $fields;
+                }
+            }
+
+            return $facts;
+        }
+
+        foreach (array_slice($context['products'] ?? [], 0, 6) as $index => $product) {
+            $price = $product['discount_price'] ?? $product['price'] ?? null;
+            if (! is_string($product['name'] ?? null) || ! is_numeric($price)) {
+                continue;
+            }
+
+            $fields = $this->scalarFacts(array_intersect_key($product, array_flip(['name', 'brand', 'category'])));
+            $fields['price_php'] = number_format((float) $price, 2, '.', '');
+            $stock = $product['inventory']['status'] ?? null;
+            $demo = $product['is_demo'] ?? false;
+            $fields['availability_sagay'] = ! $demo && in_array($stock, ['in_stock', 'low_stock', 'out_of_stock'], true) ? $stock : 'unknown';
+            $quantity = $product['inventory']['quantity'] ?? null;
+            if (! $demo && $fields['availability_sagay'] !== 'unknown' && is_int($quantity) && $quantity >= 0) {
+                $fields['quantity_sagay'] = (string) $quantity;
+            }
+            if (($product['specification_review_status'] ?? null) === 'approved') {
+                foreach ($this->scalarFacts($product['approved_specifications'] ?? []) as $field => $value) {
+                    $fields['specification.'.$field] = $value;
+                }
+            }
+            $facts['product:'.($product['id'] ?? $index)] = $fields;
+        }
+
+        foreach (array_slice($context['branches'] ?? [], 0, 6) as $index => $branch) {
+            $facts['branch:'.$index] = $this->scalarFacts(array_intersect_key($branch,
+                array_flip(['name', 'city', 'address', 'contact_number', 'email', 'operating_hours'])));
+        }
+
+        if (is_array($context['compatibility'] ?? null)) {
+            $compatibility = $context['compatibility'];
+            $fields = $this->scalarFacts(array_intersect_key($compatibility, array_flip(['status', 'estimated_power_w'])));
+            foreach (array_slice($compatibility['findings'] ?? [], 0, 24) as $index => $finding) {
+                if (is_string($finding['status'] ?? null)) {
+                    $fields['finding.'.$index.'.status'] = $finding['status'];
+                }
+            }
+            $facts['compatibility:summary'] = $fields;
+        }
+
+        return $facts;
+    }
+
+    /** @param array<string, mixed> $values
+     * @return array<string, string>
+     */
+    private function scalarFacts(array $values): array
+    {
+        $fields = [];
+        foreach ($values as $key => $value) {
+            if (is_scalar($value) && trim((string) $value) !== '') {
+                $fields[$key] = is_bool($value) ? 'true' : (string) $value;
+            } elseif ($value === false) {
+                $fields[$key] = 'false';
+            }
+        }
+
+        return $fields;
+    }
+
+    /** @param array<array-key, mixed> $selection
+     * @param array<string, array<string, string>> $facts */
+    public function validTypedClaims(array $selection, array $facts): bool
+    {
+        return $this->typedClaimFailure($selection, $facts) === null;
+    }
+
+    /** @param array<array-key, mixed> $selection
+     * @param array<string, array<string, string>> $facts */
+    public function typedClaimFailure(array $selection, array $facts): ?string
+    {
+        $claims = $selection['claims'] ?? null;
+        $ids = $selection['evidence_ids'] ?? null;
+        $answer = $selection['answer'] ?? null;
+        if (! is_array($claims) || ! array_is_list($claims) || count($claims) > self::MAX_CLAIMS || ! is_array($ids) || ! is_string($answer)) {
+            return 'invalid_shape';
+        }
+
+        $seen = [];
+        $coveredAmounts = [];
+        foreach ($claims as $claim) {
+            if (! is_array($claim) || count($claim) !== 4
+                || ! is_string($id = $claim['evidence_id'] ?? null)
+                || ! is_string($field = $claim['field'] ?? null)
+                || ! is_string($value = $claim['value'] ?? null)
+                || ! is_string($excerpt = $claim['excerpt'] ?? null)) {
+                return 'invalid_shape';
+            }
+            if (! in_array($id, $ids, true) || ($facts[$id][$field] ?? null) !== $value) {
+                return 'evidence_mismatch';
+            }
+            if (trim($excerpt) === '' || mb_strlen($excerpt) > 300 || ($excerptOffset = strpos($answer, $excerpt)) === false) {
+                return 'invalid_excerpt';
+            }
+            if (isset($seen[$id][$field])) {
+                return 'duplicate_claim';
+            }
+
+            if ($field === 'price_php') {
+                if (preg_match_all(self::CURRENCY_AMOUNT, $excerpt, $amounts, PREG_OFFSET_CAPTURE) !== 1
+                    || number_format((float) str_replace(',', '', $amounts[1][0][0]), 2, '.', '') !== $value) {
+                    return 'currency_mismatch';
+                }
+                $coveredAmounts[$excerptOffset + $amounts[0][0][1]] = true;
+            }
+            $seen[$id][$field] = true;
+        }
+
+        if (preg_match_all(self::CURRENCY_AMOUNT, $answer, $amounts, PREG_OFFSET_CAPTURE) === false) {
+            return 'invalid_shape';
+        }
+
+        return array_all($amounts[0], fn (array $amount): bool => isset($coveredAmounts[$amount[1]])) ? null : 'uncovered_currency';
+    }
+
     /** @param array<string, mixed> $context
      * @return array<string, string> */
-    public function conversationalEvidence(array $context): array
+    public function conversationalEvidence(array $context, bool $typed = false): array
     {
         if (isset($context['parts'])) {
             $evidence = [];
             foreach ($context['parts'] as $part) {
-                foreach ($this->conversationalEvidence($part['context']) as $id => $text) {
+                foreach ($this->conversationalEvidence($part['context'], $typed) as $id => $text) {
                     $evidence[$part['id'].':'.$id] = $text;
                 }
             }
@@ -23,7 +160,10 @@ class ChatbotGroundedResponse
         $evidence = $this->evidence($context);
         foreach (['no_match_message', 'branch_availability_message'] as $field) {
             if (is_string($context[$field] ?? null) && $context[$field] !== '') {
-                $evidence['selection:'.$field] = 'Authoritative retrieval outcome: '.$context[$field];
+                $outcome = $field === 'no_match_message' && $typed
+                    ? 'No available products matched the verified selection constraints.'
+                    : $context[$field];
+                $evidence['selection:'.$field] = 'Authoritative retrieval outcome: '.$outcome;
             }
         }
         if (isset($context['price_selection'])) {
@@ -43,7 +183,8 @@ class ChatbotGroundedResponse
             if (! isset($evidence[$id])) {
                 continue;
             }
-            foreach (['brand', 'category', 'description'] as $field) {
+            $displayFields = $typed ? ['brand', 'category'] : ['brand', 'category', 'description'];
+            foreach ($displayFields as $field) {
                 if (is_string($product[$field] ?? null) && trim($product[$field]) !== '') {
                     $evidence[$id] .= ' Catalog '.$field.': '.mb_substr(strip_tags($product[$field]), 0, $field === 'description' ? 500 : 120).'.';
                 }
@@ -63,7 +204,7 @@ class ChatbotGroundedResponse
 
     /** @param array<string, mixed> $context
      * @param array<string, mixed> $selection */
-    public function multipartDraft(array $context, array $selection): ?string
+    public function multipartDraft(array $context, array $selection, bool $typed = false): ?string
     {
         $answers = $selection['answers'] ?? null;
         $parts = $context['parts'] ?? [];
@@ -74,8 +215,15 @@ class ChatbotGroundedResponse
         $sections = [];
         foreach ($parts as $index => $part) {
             $answer = $answers[$index];
-            if (! is_array($answer) || count($answer) !== 3 || ($answer['part_id'] ?? null) !== $part['id']
+            if (! is_array($answer) || count($answer) !== ($typed ? 4 : 3) || ($answer['part_id'] ?? null) !== $part['id']
                 || ! is_array($answer['evidence_ids'] ?? null) || ! array_is_list($answer['evidence_ids'])) {
+                return null;
+            }
+            if ($typed && ($failure = $this->typedClaimFailure($answer, $this->typedFacts(['parts' => [$part]]))) !== null) {
+                $trace = app(ChatbotFailureTrace::class);
+                $trace->draftReason = 'invalid_typed_claims';
+                $trace->typedClaimFailure = $failure;
+
                 return null;
             }
             $ids = [];
@@ -85,7 +233,7 @@ class ChatbotGroundedResponse
                 }
                 $ids[] = substr($id, strlen($part['id']) + 1);
             }
-            $text = $this->draft($this->conversationalEvidence($part['context']), [
+            $text = $this->draft($this->conversationalEvidence($part['context'], $typed), [
                 'answer' => $answer['answer'] ?? null, 'evidence_ids' => $ids,
             ], [...$part['intent'], 'price_selection' => $part['context']['price_selection'] ?? null]);
             if ($text === null) {
@@ -112,7 +260,13 @@ class ChatbotGroundedResponse
         }
         $references = $this->render($evidence, ['evidence_ids' => $selection['evidence_ids']]);
         if ($references === null) {
-            $trace->draftReason = 'unknown_evidence';
+            $ids = $selection['evidence_ids'];
+            $trace->draftReason = match (true) {
+                ! is_array($ids) || ! array_is_list($ids) => 'invalid_structure',
+                $ids === [] || count($ids) > self::MAX_EVIDENCE_IDS => 'invalid_evidence_count',
+                array_all($ids, fn (mixed $id): bool => is_string($id)) && count(array_unique($ids)) !== count($ids) => 'duplicate_evidence',
+                default => 'unknown_evidence',
+            };
 
             return null;
         }
@@ -156,6 +310,11 @@ class ChatbotGroundedResponse
         }
         preg_match_all('/\d+(?:[,.]\d+)*/u', $references, $facts);
         preg_match_all('/\d+(?:[,.]\d+)*/u', $answer, $claims);
+        if (($intent['presentation'] ?? null) === 'catalog_cards' && $claims[0] !== []) {
+            $trace->draftReason = 'catalog_opening_contains_number';
+
+            return null;
+        }
         $numbers = array_map(fn (string $number): string => (string) (float) str_replace(',', '', $number), $facts[0]);
         if (is_numeric($intent['maximum_php'] ?? null)) {
             $numbers[] = (string) (float) $intent['maximum_php'];
@@ -330,7 +489,7 @@ class ChatbotGroundedResponse
     {
         if (array_keys($selection) !== ['evidence_ids'] || ! is_array($selection['evidence_ids'])
             || ! array_is_list($selection['evidence_ids']) || $selection['evidence_ids'] === []
-            || count($selection['evidence_ids']) > 6) {
+            || count($selection['evidence_ids']) > self::MAX_EVIDENCE_IDS) {
             return null;
         }
         $ids = $selection['evidence_ids'];

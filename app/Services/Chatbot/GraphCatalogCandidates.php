@@ -47,7 +47,8 @@ class GraphCatalogCandidates
 
                 return [];
             }
-            $versions = array_values($seeds->map(fn (Product $seed): array => ['id' => (int) $seed->id, 'revision' => $seedProjections[$seed->id]->revision])->all());
+            $versions = array_values($seeds->map(fn (Product $seed): array => ['id' => (int) $seed->id,
+                'revision' => $seedProjections[$seed->id]->revision, 'source_hash' => (string) $seedProjections[$seed->id]->content_hash])->all());
             $seedIds = array_values(array_map('intval', $seeds->modelKeys()));
             $rows = array_slice($this->graph->candidates($seedIds, $seeds->count() === 1 ? $versions[0]['revision'] : null, $versions), 0, 20);
             $products = Product::query()->customerAvailable()->whereIn('id', array_column($rows, 'product_id'))
@@ -58,6 +59,7 @@ class GraphCatalogCandidates
                 $product = $products->get($row['product_id']);
                 $projection = $projections->get($row['product_id']);
                 if ($product !== null && $projection !== null && $projection->revision === $row['revision']
+                    && hash_equals((string) $projection->content_hash, $row['source_hash'])
                     && $seeds->contains(fn (Product $seed): bool => $this->sameFamily($product, $seed))
                     && $this->current($product, $projection)) {
                     $ids[] = (int) $product->id;

@@ -1,6 +1,7 @@
 <?php
 
 use App\Actions\Chatbot\RenderChatbotFallback;
+use App\Ai\Agents\ChatbotEvidenceAgent;
 use App\Ai\Agents\ChatbotIntentAgent;
 use App\Enums\ChatbotQueryCategory;
 use App\Models\Branch;
@@ -10,7 +11,40 @@ use App\Services\Chatbot\ChatbotConversation;
 use App\Services\Chatbot\ChatbotLanguage;
 use App\Services\Chatbot\ChatbotLocalizedResponse;
 use App\Services\Chatbot\ChatbotProviderBudget;
+use App\Services\Chatbot\ChatbotReviewedWording;
 use Illuminate\Support\Facades\Http;
+
+test('reviewed wording preserves dynamic values and rejects altered or incomplete templates', function () {
+    $entry = function (string $kind, string $id, string $text): array {
+        $payload = json_encode([1, $kind, $id, 'hil', $text], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+
+        return ['text' => $text, 'approved_sha256' => hash('sha256', $payload)];
+    };
+    $pack = ['version' => 1,
+        'templates' => ['hil' => [
+            'ask_branch' => $entry('templates', 'ask_branch', 'Branch: {branches}?'),
+            'ask_budget_scope' => $entry('templates', 'ask_budget_scope', 'Sample without a placeholder.'),
+            'unavailable_stock' => $entry('templates', 'unavailable_stock', 'Stock sa Sagay unavailable.'),
+        ]],
+        'examples' => ['hil' => ['no_match' => $entry('examples', 'no_match', 'Sample style only.')]],
+    ];
+    $pack['templates']['hil']['unavailable_stock']['text'] = 'Altered stock text about Sagay.';
+    $path = tempnam(sys_get_temp_dir(), 'chatbot-wording-');
+    try {
+        file_put_contents($path, json_encode($pack, JSON_THROW_ON_ERROR));
+        $wording = new ChatbotReviewedWording($path);
+        $localized = new ChatbotLocalizedResponse($wording);
+        config(['ai_integration.localization_enabled' => true]);
+
+        expect($localized->text('Which branch do you mean: Sagay or Cadiz?', 'hil'))->toBe('Branch: Sagay or Cadiz?')
+            ->and($localized->text('Does that budget apply to both product types, or only RAM?', 'hil'))->toContain('RAM')
+            ->and($localized->text('Sagay stock information is unavailable.', 'hil'))->not->toContain('Altered')
+            ->and($wording->examples('tl'))->toBe([])
+            ->and((new ChatbotEvidenceAgent([], $wording->examples('hil')))->instructions())->toContain('Sample style only.');
+    } finally {
+        unlink($path);
+    }
+});
 
 test('short Hiligaynon availability detection does not classify every kamo phrase as Hiligaynon', function (string $question, string $language) {
     expect(app(ChatbotLanguage::class)->detect($question))->toBe($language);

@@ -148,7 +148,19 @@ class ProductCatalogRepository
         $query->whereRaw('LOWER(products.name) NOT LIKE ?', ['[demo]%'])
             ->where(fn (Builder $product): Builder => $product->whereNull('image_path')->orWhere('image_path', 'not like', 'images/demo-products/%'));
         if ($intent !== null) {
-            $this->prioritizePrimaryProducts($query, $intent, onlyPrimary: true);
+            $peripheral = app(CatalogSearchIntent::class)->chatbotPeripheralNameFilters($intent['category'], $intent['query']);
+            if ($peripheral === null) {
+                $this->prioritizePrimaryProducts($query, $intent, onlyPrimary: true);
+            } else {
+                $query->where(function (Builder $subtype) use ($peripheral): void {
+                    foreach ($peripheral['include'] as $pattern) {
+                        $subtype->orWhereRaw('LOWER(products.name) LIKE ?', [$pattern]);
+                    }
+                });
+                foreach ($peripheral['exclude'] as $pattern) {
+                    $query->whereRaw('LOWER(products.name) NOT LIKE ?', [$pattern]);
+                }
+            }
             if (! $accessory && isset(ChatbotProductRanking::FAMILIES[$intent['category']])) {
                 $query->whereRaw(new Expression($ranking->primarySql()));
             }

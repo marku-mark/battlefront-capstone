@@ -10,6 +10,7 @@ use App\Services\Chatbot\ChatbotGroundedResponse;
 use App\Services\Chatbot\ChatbotProductRanking;
 use App\Services\Chatbot\GraphCatalogCandidates;
 use App\Services\Chatbot\Retrieval\CatalogDocumentBuilder;
+use App\Services\Chatbot\SemanticCatalogCandidates;
 use Illuminate\Support\Facades\Http;
 
 function rankingIntent(array $changes = []): array
@@ -45,6 +46,19 @@ test('price constraints and exclusions are applied before candidate limits', fun
     expect(array_column($result['products'], 'id'))->toBe([$expected->id]);
     expect($result['price_selection']['prices'][$expected->id])->toBe('3000.00');
 });
+
+test('full catalog price extremes use live SQL without requesting unused provider candidates', function (string $query, bool $cheapest) {
+    config(['ai_integration.enabled' => true, 'ai_integration.full_catalog_pipeline' => true, 'ai_integration.qdrant.enabled' => true, 'ai_integration.neo4j.enabled' => true]);
+    $category = Category::factory()->create(['name' => 'Storage']);
+    $cheap = Product::factory()->available()->for($category)->create(['name' => 'Atlas SSD', 'price' => '6000.00', 'discount_price' => '1000.00']);
+    $expensive = Product::factory()->available()->for($category)->create(['name' => 'Helios SSD', 'price' => '2000.00', 'discount_price' => null]);
+    $this->mock(SemanticCatalogCandidates::class)->shouldNotReceive('ids');
+    $this->mock(GraphCatalogCandidates::class)->shouldNotReceive('forSeeds');
+
+    $result = app(ChatbotCatalogSelection::class)->select($query, rankingIntent());
+
+    expect(array_column($result['products'], 'id'))->toBe($cheapest ? [$cheap->id, $expensive->id] : [$expensive->id, $cheap->id]);
+})->with(['cheapest' => ['cheapest storage', true], 'most expensive' => ['most expensive storage', false]]);
 
 test('follow ups preserve price constraints and positional references while new topics clear them', function () {
     $category = Category::factory()->create(['name' => 'Storage']);
@@ -88,7 +102,8 @@ test('unreviewed catalog devices can have current graph alternatives without com
     foreach ([$seed, $other] as $product) {
         CatalogProjection::query()->create(['product_id' => $product->id, 'revision' => 1, 'neo4j_revision' => 1, 'content_hash' => app(CatalogDocumentBuilder::class)->build($product)['hash']]);
     }
-    Http::fake(['https://graph.example.test/*' => Http::response(['data' => ['values' => [[$other->id, 1]]]])]);
+    $hash = app(CatalogDocumentBuilder::class)->build($other)['hash'];
+    Http::fake(['https://graph.example.test/*' => Http::response(['data' => ['values' => [[$other->id, 1, $hash]]]])]);
     expect(app(GraphCatalogCandidates::class)->ids($seed->id))->toBe([$other->id]);
     Http::assertSentCount(1);
 });

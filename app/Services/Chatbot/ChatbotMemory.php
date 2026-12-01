@@ -2,6 +2,7 @@
 
 namespace App\Services\Chatbot;
 
+use App\Actions\Chatbot\ClassifyChatbotInquiry;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -10,10 +11,25 @@ use JsonException;
 
 class ChatbotMemory
 {
+    private const DURABLE_FIELDS = [
+        '_memory', 'active', 'catalog_constraints', 'component_references', 'faq_question',
+        'language', 'language_preference', 'model_constraints', 'pending_clarification',
+        'product_clarification', 'product_reply_intent', 'references', 'store_intent',
+    ];
+
     public function enabled(string $subject): bool
     {
         return (bool) config('ai_integration.memory.enabled', false)
             && ! str_starts_with($subject, 'api:guest:');
+    }
+
+    /** @param array<string, mixed> $state */
+    public function canPersist(array $state): bool
+    {
+        return ($state['active'] ?? null) !== 'order'
+            && empty($state['references']['order'])
+            && ! isset($state['model_constraints']['search_query'])
+            && array_diff(array_keys($state), self::DURABLE_FIELDS) === [];
     }
 
     /** @param array<string, mixed> $reference
@@ -36,7 +52,12 @@ class ChatbotMemory
             return [];
         }
 
-        return is_array($state) ? [...$state, '_memory' => $reference] : [];
+        if (! is_array($state)) {
+            return [];
+        }
+        unset($state['last_question']);
+
+        return $this->canPersist($state) ? [...$state, '_memory' => $reference] : [];
     }
 
     /** @param array<string, mixed> $state
@@ -44,6 +65,9 @@ class ChatbotMemory
      */
     public function save(array $state, string $subject): ?array
     {
+        if (! $this->canPersist($state)) {
+            return null;
+        }
         $reference = $state['_memory'] ?? null;
         unset($state['_memory']);
         $encrypted = Crypt::encryptString(json_encode($state, JSON_THROW_ON_ERROR));
@@ -64,7 +88,7 @@ class ChatbotMemory
             'id' => $id, 'subject_hash' => hash('sha256', $subject), 'version' => 1,
             'state' => $encrypted, 'messages' => Crypt::encryptString('[]'),
             'expires_at' => now()->addMinutes(15),
-            'delete_after' => now()->addDays(max(1, min(30, (int) config('ai_integration.memory.retention_days', 7)))),
+            'delete_after' => now()->addDays(max(1, min(7, (int) config('ai_integration.memory.retention_days', 7)))),
             'created_at' => now(), 'updated_at' => now(),
         ]);
 
@@ -79,6 +103,7 @@ class ChatbotMemory
         $reference = $state['_memory'] ?? null;
         if (! $this->enabled($subject) || ! is_array($reference)
             || ! in_array($state['active'] ?? null, ['product', 'store', 'faq'], true)
+            || app(ClassifyChatbotInquiry::class)->isPrivateSupport($message)
             || preg_match('/@|\b\d[\d\s+()-]{7,}\d\b|\b(?:password|address|email|phone|account|order|token|secret)\b/iu', $message.' '.$answer) === 1) {
             return;
         }

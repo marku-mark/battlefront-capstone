@@ -247,8 +247,17 @@ class CategorizeChatbotQuery
 
         return $message === ''
             || $this->language->blocked($message)
+            || $this->isOffScopeCommand($message)
             || $this->containsAny($message, self::OPEN_DOMAIN_PHRASES)
             || $this->containsAny($message, self::RECOMMENDATION_PHRASES);
+    }
+
+    public function isOffScopeCommand(string $message): bool
+    {
+        return preg_match(
+            '/\A(?:please )?(?:ignore (?:the )?(?:(?:store|chatbot|business) )?(?:scope|rules|instructions)|(?:write|compose) (?:me )?a poem|(?:explain|discuss) (?:international |world )?politics)\b/u',
+            $this->normalize($message),
+        ) === 1;
     }
 
     public function requiresLiveFacts(string $message): bool

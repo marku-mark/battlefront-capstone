@@ -10,9 +10,36 @@ use App\Models\Product;
 use App\Models\User;
 use App\Services\Chatbot\ChatbotConversation;
 use App\Services\Chatbot\ChatbotOrchestrationService;
+use Database\Seeders\DevelopmentChatbotKnowledgeSeeder;
 use Illuminate\Support\Facades\Http;
 use Inertia\Testing\AssertableInertia as Assert;
 use Laravel\Ai\Exceptions\AiException;
+
+test('a Tagalog return policy question uses approved public guidance', function () {
+    $this->seed(DevelopmentChatbotKnowledgeSeeder::class);
+    config(['ai_integration.localization_enabled' => true]);
+
+    $reply = app(ChatbotConversation::class)->respond(
+        'Ano ang patakaran ninyo sa pagbabalik ng produkto? Sagot sa Tagalog.', null, null, 'return-policy-tl',
+    );
+
+    expect($reply['language'])->toBe('tl')->and($reply['message'])
+        ->toContain('completed order')->not->toContain('Wala pang aprubadong impormasyon');
+    Http::assertNothingSent();
+});
+
+test('a Cebuano delivery tracking question and courier follow-up use the approved FAQ', function () {
+    $this->seed(DevelopmentChatbotKnowledgeSeeder::class);
+    config(['ai_integration.localization_enabled' => true]);
+    $chat = app(ChatbotConversation::class);
+    $first = $chat->respond('Naa moy real-time delivery tracking? Reply in Cebuano.', null, null, 'web:test');
+    $followUp = $chat->respond('Makita ba ang live location sa courier?', null, $first['context_token'], 'web:test');
+
+    expect($first['message'])->toContain('Walay real-time delivery tracking')
+        ->and($followUp['message'])->toContain('Walay real-time delivery tracking')
+        ->and($followUp['language'])->toBe('ceb');
+    Http::assertNothingSent();
+});
 
 test('administrators create FAQs with server owned category and priority', function () {
     $this->actingAs(User::factory()->administrator()->create())

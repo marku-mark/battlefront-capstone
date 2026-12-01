@@ -60,7 +60,7 @@ class SemanticCatalogCandidates
                     $filters[$field] = $constraints[$field];
                 }
             }
-            $key = 'chatbot:catalog:candidates:v3:'.hash('sha256', json_encode([
+            $key = 'chatbot:catalog:candidates:v4:'.hash('sha256', json_encode([
                 config('ai_integration.embedding.model'), config('ai_integration.embedding.dimensions'),
                 config('ai_integration.qdrant.collection'), config('ai_integration.embedding.fallback_profiles'), $query, $filters,
             ], JSON_THROW_ON_ERROR));
@@ -80,12 +80,13 @@ class SemanticCatalogCandidates
             foreach ($rows as $row) {
                 $product = $products->get($row['product_id']);
                 $projection = $projections->get($row['product_id']);
-                $current = $product !== null && $projection !== null && (isset($row['embedding_model'])
-                    ? hash_equals($this->documents->build($product, $row['embedding_model'])['hash'], $row['source_hash'])
-                    : $projection->qdrant_revision === $projection->revision && hash_equals((string) $projection->content_hash, $this->documents->build($product)['hash']));
-                if ($product !== null && $projection !== null
-                    && $row['score'] >= (float) config('ai_integration.qdrant.score_threshold', 0.7)
-                    && $row['revision'] === $projection->revision && $current) {
+                if ($product === null || $projection === null || $row['revision'] !== $projection->revision
+                    || $row['score'] < (float) config('ai_integration.qdrant.score_threshold', 0.7)) {
+                    continue;
+                }
+                $hash = $this->documents->build($product, $row['embedding_model'] ?? null)['hash'];
+                if (hash_equals($hash, $row['source_hash']) && (isset($row['embedding_model'])
+                    || ($projection->qdrant_revision === $projection->revision && hash_equals($hash, (string) $projection->content_hash)))) {
                     $ids[] = $product->id;
                 }
             }

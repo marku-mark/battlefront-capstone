@@ -206,6 +206,31 @@ class CatalogSearchIntent
         };
     }
 
+    /** @return array{include: list<string>, exclude: list<string>}|null */
+    public function chatbotPeripheralNameFilters(string $category, string $query): ?array
+    {
+        if ($category !== 'Peripherals') {
+            return null;
+        }
+
+        $pad = ['%mousepad%', '%mouse pad%', '%mouse-pad%'];
+        $keyboardAccessory = ['%keycap%', '%keyboard cover%', '%keyboard sleeve%', '%keyboard case%'];
+        $bundles = ['%combo%', '%bundle%', '%keyboard%mouse%', '%mouse%keyboard%'];
+        $keyboard = preg_match('/\bkeyboards?\b/u', $query) === 1;
+        $mouse = preg_match('/\b(?:mouse|mice)\b/u', $query) === 1;
+
+        return match (true) {
+            preg_match('/\b(?:mouse[ -]?pad)\b/u', $query) === 1 => ['include' => $pad, 'exclude' => []],
+            preg_match('/\b(?:keycaps?|keyboard (?:cover|case|sleeve))\b/u', $query) === 1 => ['include' => $keyboardAccessory, 'exclude' => []],
+            preg_match('/\bkeypads?\b/u', $query) === 1 => ['include' => ['%keypad%', '%key pad%', '%key-pad%'], 'exclude' => $bundles],
+            $keyboard && $mouse => ['include' => ['%keyboard%mouse%', '%mouse%keyboard%'], 'exclude' => [...$pad, ...$keyboardAccessory]],
+            ($keyboard || $mouse) && preg_match('/\b(?:combo|bundle|set)\b/u', $query) === 1 => null,
+            $keyboard => ['include' => ['%keyboard%'], 'exclude' => [...$bundles, ...$keyboardAccessory, ...$pad]],
+            $mouse => ['include' => ['%mouse%', '%mice%'], 'exclude' => [...$bundles, ...$pad]],
+            default => null,
+        };
+    }
+
     /** @return array{category: string, query: string, label: string}|null */
     public function knownStockScope(string $text): ?array
     {

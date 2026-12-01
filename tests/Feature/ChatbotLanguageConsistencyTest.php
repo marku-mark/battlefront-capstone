@@ -2,6 +2,44 @@
 
 use App\Models\Category;
 use App\Models\Product;
+use App\Services\Chatbot\ChatbotConversation;
+use Illuminate\Support\Facades\Http;
+
+test('explicit language switches replace a previous preference and bypass the helper', function (string $initial, string $switch, string $language) {
+    config(['ai_integration.language_hint.mode' => 'enabled']);
+    $chat = app(ChatbotConversation::class);
+    $first = $chat->respond($initial, null, null, 'language-switch');
+    $reply = $chat->respond($switch, null, $first['context_token'], 'language-switch');
+
+    expect($reply['language'])->toBe($language);
+    Http::assertNothingSent();
+})->with([
+    ['Reply in Tagalog.', 'Switch to English. What is your Sagay address?', 'en'],
+    ['Reply in English.', 'Tagalog na lang po. Saan ang tindahan sa Sagay?', 'tl'],
+    ['Reply in English.', 'May stock ba ng GPU? Sagot po sa Tagalog.', 'tl'],
+]);
+
+test('distinct regional wording selects the response language', function (string $message, string $language) {
+    $this->postJson('/api/v1/chatbot', ['message' => $message])->assertOk()->assertJsonPath('data.language', $language);
+})->with([
+    ['May GPU ba sa ibang branch bukod sa Sagay?', 'tl'],
+    ['Pila diay ang Benchmark Pavo Wireless Keyboard?', 'ceb'],
+    ['Paano bala ang store pickup?', 'hil'],
+]);
+
+test('regional price particles select localized facts for an exact catalog product', function (string $question, string $language) {
+    config(['ai_integration.localization_enabled' => true]);
+    $category = Category::factory()->create(['name' => 'Graphics Card']);
+    Product::factory()->available()->for($category)->create(['name' => 'Benchmark Atlas GPU', 'price' => '4000.00']);
+
+    $response = $this->postJson('/api/v1/chatbot', ['message' => $question]);
+
+    $response->assertOk()->assertJsonPath('data.language', $language);
+    expect($response->json('data.message'))->toContain('Benchmark Atlas GPU', 'Presyo: PHP 4,000.00');
+})->with([
+    'Hiligaynon' => ['Tagpila gid ang Benchmark Atlas GPU?', 'hil'],
+    'Cebuano' => ['Pila gyud ang Benchmark Atlas GPU?', 'ceb'],
+]);
 
 test('hiligaynon compound query maintains language consistency', function () {
     $ramCategory = Category::factory()->create(['name' => 'RAM']);

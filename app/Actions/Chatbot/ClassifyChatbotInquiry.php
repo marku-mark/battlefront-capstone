@@ -14,6 +14,7 @@ class ClassifyChatbotInquiry
         '/\bbearer\s+[a-z0-9._~+\/=\-]+/iu',
         '/\bpayment-proofs[\/\\\\]\S+/iu',
         '/\bpayment[\s_-]*proof(?:[\s_-]*path)?\s*[:=]\s*\S+/iu',
+        '/\b(?:my|aking|akong|akon)\s+(?:(?:shipping|delivery|billing)\s+)?(?:address|phone(?:\s+number)?|mobile(?:\s+number)?|email(?:\s+address)?|full\s+name)\s*(?::|=|\bis\b)\s*\S+/iu',
         '/[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}/iu',
         '/(?<!\d)(?:\+63[\s-]?|0)9(?:[\s-]?\d){9}(?!\d)/u',
     ];
@@ -72,6 +73,18 @@ class ClassifyChatbotInquiry
         }
 
         return false;
+    }
+
+    public function isPrivateSupport(string $message): bool
+    {
+        if (preg_match('/\bbf[\s\W_]*\d+\b/iu', $message) === 1) {
+            return true;
+        }
+
+        return array_any(
+            [$message, ...$this->language->clauses($message)],
+            fn (string $clause): bool => $this->classifySingle($clause)['category'] === ChatbotQueryCategory::Order,
+        );
     }
 
     /** @return array{category: ChatbotQueryCategory, owner: string, eligible_for_faq: bool, reason: string, rule_topic: string|null, choices: array<string, string>} */

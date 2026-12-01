@@ -139,7 +139,7 @@ test('product replies keep details together and separate products with one blank
     expect($message)->toBe("PRINTER CANON PIXMA E410.\nListed price: PHP 3,900.00.\nSagay stock: 1 available.\n\nPRINTER EPSON ECOTANK L121.\nListed price: PHP 5,495.00.\nSagay stock: 17 available.");
 });
 
-test('provider outage returns owned payment status without private order fields', function () {
+test('owned payment status is returned locally without private order fields', function () {
     Http::preventStrayRequests();
     ChatbotResponseAgent::fake(fn () => throw new AiException)->preventStrayPrompts();
     $customer = User::factory()->customer()->create();
@@ -149,7 +149,7 @@ test('provider outage returns owned payment status without private order fields'
         ->assertJsonPath('message', $order->reference.": Order status: Pending.\n\nFulfillment: Pickup.\n\nPayment method: GCash. Payment status: Pending.")
         ->assertJsonPath('source', 'fallback');
 
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
 });
 
 test('provider outage cannot expose another customers order', function () {

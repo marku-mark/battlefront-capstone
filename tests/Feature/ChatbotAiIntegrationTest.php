@@ -115,7 +115,7 @@ test('catalog writes record projection work without calling providers', function
     Http::assertNothingSent();
 });
 
-test('semantic retrieval rechecks projection revisions and live catalog eligibility', function (bool $stale, bool $active) {
+test('semantic retrieval rechecks remote provenance and live catalog eligibility', function (bool $stale, bool $active, string $hashState = 'current') {
     Http::swap(new Factory);
     Http::preventStrayRequests();
     config()->set('ai_integration.enabled', true);
@@ -128,16 +128,26 @@ test('semantic retrieval rechecks projection revisions and live catalog eligibil
     Inventory::factory()->for($product)->create(['quantity' => 4]);
     $hash = app(CatalogDocumentBuilder::class)->build($product)['hash'];
     CatalogProjection::query()->create(['product_id' => $product->id, 'revision' => 2, 'qdrant_revision' => 2, 'content_hash' => $hash]);
+    $payload = ['revision' => $stale ? 1 : 2];
+    if ($hashState !== 'missing') {
+        $payload['source_hash'] = $hashState === 'current' ? $hash : str_repeat('a', 64);
+    }
     Http::fake([
         'https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent' => Http::response(['embedding' => ['values' => array_fill(0, 768, 1.0)]]),
         'https://vectors.example/collections/catalog_test/points/query' => Http::response(['result' => ['points' => [[
-            'id' => $product->id, 'score' => 0.9, 'payload' => ['revision' => $stale ? 1 : 2],
+            'id' => $product->id, 'score' => 0.9, 'payload' => $payload,
         ]]]]),
     ]);
 
-    expect(app(SemanticCatalogCandidates::class)->ids('budget graphics'))->toBe($stale || ! $active ? [] : [$product->id]);
+    expect(app(SemanticCatalogCandidates::class)->ids('budget graphics'))->toBe($stale || ! $active || $hashState !== 'current' ? [] : [$product->id]);
     Http::assertSentCount(2);
-})->with([[false, true], [true, true], [false, false]]);
+})->with([
+    'current' => [false, true],
+    'stale revision' => [true, true],
+    'inactive product' => [false, false],
+    'mismatched hash at current revision' => [false, true, 'mismatch'],
+    'missing hash at current revision' => [false, true, 'missing'],
+]);
 
 test('semantic provider outage opens a short circuit and preserves empty fallback', function () {
     Http::swap(new Factory);

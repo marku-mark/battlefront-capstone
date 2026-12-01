@@ -10,6 +10,7 @@ use App\Services\Chatbot\ChatbotAiAdapter;
 use App\Services\Chatbot\ChatbotCatalogSelection;
 use App\Services\Chatbot\ChatbotConversation;
 use App\Services\Chatbot\ChatbotFailureTrace;
+use App\Services\Chatbot\ChatbotLanguage;
 use App\Services\Chatbot\ModelLedChatbot;
 use Illuminate\Support\Facades\Crypt;
 use Laravel\Ai\Exceptions\AiException;
@@ -28,6 +29,87 @@ function catalogParameterProductIds(array $reply): array
 {
     return array_values(array_column(array_filter($reply['presentation']['actions'], fn (array $action): bool => $action['kind'] === 'product'), 'id'));
 }
+
+test('one explicit catalog request after background uses its own price constraint', function () {
+    $category = Category::factory()->create(['name' => 'Monitor']);
+    $eligible = Product::factory()->available()->for($category)->create(['name' => 'Atlas Monitor', 'price' => '5000.00', 'discount_price' => null]);
+    Product::factory()->available()->for($category)->create(['name' => 'Kestrel Monitor', 'price' => '8000.00', 'discount_price' => null]);
+
+    $reply = app(ChatbotConversation::class)->respond(
+        'For context, I’m just browsing before visiting the shop. Show me monitors below PHP 8000. Do not promise delivery or compatibility.',
+        null,
+        null,
+        'catalog-background',
+    );
+
+    expect($reply['source'])->toBe('fallback')
+        ->and(array_column($reply['presentation']['products'], 'id'))->toBe([$eligible->id]);
+});
+
+test('catalog focus retains full routing when other sentences carry a constraint or another request', function (string $message) {
+    expect(app(ChatbotLanguage::class)->focusedCatalogRequest($message))->toBeNull();
+})->with([
+    'For context, I only buy Acer. Show me monitors below PHP 8000.',
+    'For context, my budget is 5000. Show me monitors.',
+    'For context, I shop at San Carlos. Show me monitors.',
+    'I am comparing options. Show me monitors. Do you have keyboards?',
+    'For context, I am browsing. Show me monitors. What is the status of my order?',
+]);
+
+test('model-led routing receives the focused public clause without the shopping background', function () {
+    config(['scout.driver' => 'null', 'ai_integration.enabled' => true, 'ai_integration.model_led' => true]);
+    $category = Category::factory()->create(['name' => 'Power Supply']);
+    $match = Product::factory()->available()->for($category)->create([
+        'name' => 'Benchmark Power Supply', 'price' => '4000.00', 'discount_price' => null,
+    ]);
+    ChatbotUnderstandingAgent::fake([catalogParameterIntent([
+        'intent' => 'discovery', 'category_key' => 'power_supply', 'brand' => '', 'search_query' => 'power supply',
+    ])])->preventStrayPrompts();
+    ChatbotEvidenceAgent::fake(fn () => throw new AiException)->preventStrayPrompts();
+
+    $reply = $this->postJson('/chatbot', [
+        'message' => 'For context, I am browsing. Show me power supplies under PHP 5000. Do not invent a wattage recommendation without knowing the components.',
+    ])->assertOk()->json();
+    expect(catalogParameterProductIds($reply))->toBe([$match->id]);
+    ChatbotUnderstandingAgent::assertPrompted(fn ($prompt): bool => str_contains($prompt->prompt, '5000')
+        && ! str_contains($prompt->prompt, 'I am browsing'));
+});
+
+test('a catalog request in background text keeps branch brand and strict price through a localized brand reset', function (string $path, ?string $envelope) {
+    config(['scout.driver' => 'null', 'ai_integration.enabled' => false]);
+    Branch::factory()->create(['city' => config('battlefront.operational_branch_city')]);
+    $category = Category::factory()->create(['name' => 'Laptops & Desktops']);
+    $acer = Product::factory()->available()->for($category)->create([
+        'name' => 'Acer Laptop A100', 'brand' => 'Acer', 'price' => '25000.00', 'discount_price' => null,
+    ]);
+    Product::factory()->available()->for($category)->create([
+        'name' => 'Asus Laptop A200', 'brand' => 'Asus', 'price' => '30000.00', 'discount_price' => null,
+    ]);
+    $powerSupply = Product::factory()->available()->for(Category::factory()->state(['name' => 'Power Supply']))->create([
+        'name' => 'Benchmark Power Supply', 'price' => '4000.00', 'discount_price' => null,
+    ]);
+
+    $powerSupplies = $this->postJson($path, [
+        'message' => 'For context, I am browsing. Show me power supplies under PHP 5000. Do not invent a wattage recommendation without knowing the components.',
+    ])->assertOk()->json($envelope);
+    expect(catalogParameterProductIds($powerSupplies))->toBe([$powerSupply->id]);
+
+    $initial = $this->postJson($path, [
+        'message' => 'For context, I am browsing. Show me available Asus laptops at Sagay under PHP 30000. Do not infer that another branch has the same stock. Sumagot sa Tagalog.',
+    ])->assertOk()->json($envelope);
+    expect(catalogParameterProductIds($initial))->toBe([]);
+
+    if ($envelope === null) {
+        $this->withCredentials()->withCookie(config('session.cookie'), session()->getId());
+    }
+    $refined = $this->postJson($path, [
+        'message' => 'Kahit anong brand.', 'context_token' => $initial['context_token'],
+    ])->assertOk()->json($envelope);
+    $this->assertSame([$acer->id], catalogParameterProductIds($refined), $initial['message'].' '.$refined['message']);
+})->with([
+    'web' => ['/chatbot', null],
+    'mobile' => ['/api/v1/chatbot', 'data'],
+]);
 
 test('brand refinements search the selected family again instead of reusing prior product results', function (bool $modelLed, string $family, string $category, string $firstBrand, string $nextBrand, string $model, string $question) {
     config(['scout.driver' => 'null', 'ai_integration.enabled' => $modelLed, 'ai_integration.model_led' => $modelLed,
@@ -166,7 +248,9 @@ test('branch stock resolves known subtypes and exact model codes without falling
     expect(array_column($accessory['products'], 'id'))->toBe([$enclosure->id]);
     expect(array_column($explicit['products'], 'id'))->toBe([$laptop->id]);
     expect($unknown['products'])->toBe([])->and($unknown['clarification_code'])->toBe('identify_product');
-    expect($soldOut['products'])->toBe([])->and($soldOut['branch_availability_message'])->toContain('no available Sagay products');
+    expect($soldOut['products'])->toBe([])
+        ->and($soldOut['branch_availability_message'])->toContain($laptop->name, 'out of stock at Sagay')
+        ->not->toContain('15-FD0080WM');
 });
 
 test('branch clarification keeps a verified model code and rechecks its live stock', function (bool $modelLed) {
@@ -252,6 +336,26 @@ test('catalog refinements retain branch category and budget while replacing or c
     expect($third['selection_constraints'])->toMatchArray(['category_key' => 'laptop', 'brand' => 'Acer', 'availability' => 'in_stock', 'intent' => 'branch_availability']);
     expect($third['selection_constraints']['price']['maximum'])->toBe('40000.00');
 });
+
+test('an omitted model budget cannot erase a strict budget in a localized catalog request', function (string $message) {
+    config(['scout.driver' => 'null']);
+    $category = Category::factory()->create(['name' => 'Laptops & Desktops']);
+    $match = Product::factory()->available()->for($category)->create([
+        'name' => 'Asus Laptop A100', 'brand' => 'Asus', 'price' => '25000.00', 'discount_price' => null,
+    ]);
+    Product::factory()->available()->for($category)->create([
+        'name' => 'Asus Laptop A200', 'brand' => 'Asus', 'price' => '30000.00', 'discount_price' => null,
+    ]);
+    $result = app(ChatbotCatalogSelection::class)->select($message, catalogParameterIntent([
+        'intent' => 'recommendation', 'branch' => '', 'maximum_php' => null,
+    ]));
+    expect(array_column($result['products'], 'id'))->toBe([$match->id])
+        ->and($result['selection_constraints']['price'])->toMatchArray(['maximum' => '30000.00', 'maximum_inclusive' => false]);
+})->with([
+    'Mayroon po kayong Asus laptop na wala pang PHP 30000?',
+    'Naa ba moy Asus laptop ubos sa PHP 30000?',
+    'May ara bala kamo sang Asus laptop nga manubo sa PHP 30000?',
+]);
 
 test('invalid or invented understanding parameters cannot reach retrieval', function (array $overrides) {
     config(['ai_integration.gemini.max_calls' => 3, 'ai_integration.gemini.tokens_per_minute' => 60000]);

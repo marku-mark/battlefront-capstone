@@ -86,13 +86,14 @@ class QdrantClient
 
     /** @param list<float> $vector
      * @param array<string, mixed> $filters
-     * @return list<array{product_id:int,revision:int,score:float}> */
+     * @return list<array{product_id:int,revision:int,source_hash:string,score:float}> */
     public function search(array $vector, int $limit = 10, array $filters = []): array
     {
         $rows = [];
         foreach ($this->searchDocuments($vector, $limit, $filters) as $point) {
-            if (is_numeric($point['payload']['revision'] ?? null)) {
-                $rows[] = ['product_id' => (int) $point['id'], 'revision' => (int) $point['payload']['revision'], 'score' => (float) $point['score']];
+            if (is_numeric($point['payload']['revision'] ?? null) && is_string($point['payload']['source_hash'] ?? null)) {
+                $rows[] = ['product_id' => $point['id'], 'revision' => (int) $point['payload']['revision'],
+                    'source_hash' => $point['payload']['source_hash'], 'score' => $point['score']];
             }
         }
 

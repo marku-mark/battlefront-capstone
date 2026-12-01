@@ -71,3 +71,6 @@ The approved accuracy refinement uses ChatbotIntentState for new/refine/select/c
 
 ## Keep evaluated intent state and benchmark traffic distinct
 After empty catalog results, discovery/recommendation refinements search the matching catalog rather than selecting prior IDs. Generation and review use resolved PHP constraints, including retained/cleared price bounds, rather than raw model defaults. Explicit CLI evaluation isolates operational metrics and failure-review samples while preserving real provider budgets/cooldowns; review packets remain hash-bound and require fluent-speaker attestation. Full-mode review may use up to ten seconds of remaining time without exceeding the shared 25-second/three-call ceiling.
+
+## Keep personal support local in every chatbot mode
+The approved chatbot privacy correction supersedes any earlier guidance allowing Gemini on owned-order replies. Screen mixed requests before external inference, and render personal order, shipment, payment, return and refund facts only through ownership-checked Laravel resolvers. Keep private references in identity-bound 15-minute tokens, exclude them from durable memory, and never replay a prior raw message to a provider. Retain the seven-day maximum and keep pruning after memory is disabled. Failure review captures metadata by default, with sanitized samples separately opted in.

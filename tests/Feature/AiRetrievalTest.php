@@ -144,10 +144,13 @@ it('never connects when retrieval is disabled', function () {
     Http::assertNothingSent();
 });
 
-it('bounds vector queries and accepts only revisioned candidates', function () {
+it('bounds vector queries and accepts only candidates with revisions and source hashes', function () {
     config(['ai_integration.qdrant.enabled' => true, 'ai_integration.qdrant.url' => 'https://vector.example.test', 'ai_integration.qdrant.key' => 'fake', 'ai_integration.qdrant.collection' => 'products']);
-    Http::fake(['https://vector.example.test/collections/products/points/query' => Http::response(['result' => ['points' => [['id' => 3, 'score' => 0.9, 'payload' => ['revision' => 4]], ['id' => 9]]]])]);
-    expect(app(QdrantClient::class)->search([1.0], 100))->toBe([['product_id' => 3, 'revision' => 4, 'score' => 0.9]]);
+    Http::fake(['https://vector.example.test/collections/products/points/query' => Http::response(['result' => ['points' => [
+        ['id' => 3, 'score' => 0.9, 'payload' => ['revision' => 4, 'source_hash' => 'current']],
+        ['id' => 9, 'score' => 0.9, 'payload' => ['revision' => 4]],
+    ]]])]);
+    expect(app(QdrantClient::class)->search([1.0], 100))->toBe([['product_id' => 3, 'revision' => 4, 'source_hash' => 'current', 'score' => 0.9]]);
     Http::assertSent(fn ($request) => $request['limit'] === 20 && $request->hasHeader('api-key', 'fake'));
 });
 

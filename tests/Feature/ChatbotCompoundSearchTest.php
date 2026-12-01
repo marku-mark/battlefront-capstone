@@ -3,13 +3,129 @@
 use App\Ai\Agents\ChatbotMultipartUnderstandingAgent;
 use App\Models\Branch;
 use App\Models\Category;
+use App\Models\Inventory;
 use App\Models\Product;
+use App\Repositories\Catalog\ProductCatalogRepository;
 use App\Services\Chatbot\ChatbotCatalogSelection;
 use App\Services\Chatbot\ChatbotConversation;
 use App\Services\Chatbot\ChatbotConversationToken;
 use App\Services\Chatbot\ChatbotMultipartResponse;
 use App\Services\Chatbot\ModelLedChatbot;
 use Illuminate\Support\Facades\Http;
+
+test('a request to find two products applies each budget to its own catalog search', function (string $question) {
+    $graphics = Category::factory()->create(['name' => 'Graphics Card']);
+    $peripherals = Category::factory()->create(['name' => 'Peripherals']);
+    $gpu = Product::factory()->available()->for($graphics)->create([
+        'name' => 'Benchmark Atlas GPU', 'price' => 4000, 'discount_price' => null,
+    ]);
+    $keyboard = Product::factory()->available()->for($peripherals)->create([
+        'name' => 'Benchmark Pavo Wireless Keyboard', 'price' => 900, 'discount_price' => null,
+    ]);
+    Product::factory()->available()->for($graphics)->create([
+        'name' => 'Benchmark Premium GPU', 'price' => 8000, 'discount_price' => null,
+    ]);
+
+    $reply = app(ChatbotConversation::class)->respond($question, null, null, 'find-two-products');
+
+    expect($reply['message'])->toContain($gpu->name, $keyboard->name)->not->toContain('Benchmark Premium GPU');
+    expect(array_map(fn (array $section): array => array_column($section['products'], 'id'), $reply['presentation']['sections']))
+        ->toBe([[$gpu->id], [$keyboard->id]]);
+    Http::assertNothingSent();
+})->with([
+    'Find a GPU under PHP 4500 and a wireless keyboard under PHP 1000.',
+    'Do you have a GPU under PHP 4,500? Also, show me a wireless keyboard under PHP 1,000.',
+    'Show me a GPU under PHP 4500. Find a wireless keyboard under PHP 1000.',
+    'Pangita ug GPU hangtod PHP 4500 ug wireless keyboard hangtod PHP 1000.',
+    'Maghanap ng GPU na hanggang PHP 4500 at wireless keyboard na hanggang PHP 1000.',
+    'Pangitaa ang GPU nga hasta PHP 4500 kag wireless keyboard nga hasta PHP 1000.',
+]);
+
+test('an increased budget can recover a product after an empty result', function (string $initialMessage, string $correction) {
+    $gpu = Product::factory()->available()->for(Category::factory()->state(['name' => 'Graphics Card']))->create([
+        'name' => 'Benchmark Atlas GPU', 'price' => 4000, 'discount_price' => null,
+    ]);
+    $chat = app(ChatbotConversation::class);
+    $initial = $chat->respond($initialMessage, null, null, 'budget-recovery');
+    $reply = $chat->respond($correction, null, $initial['context_token'], 'budget-recovery');
+
+    expect($initial['presentation']['products'])->toBe([])
+        ->and(array_column($reply['presentation']['products'], 'id'))->toBe([$gpu->id]);
+})->with([
+    ['Show a GPU under PHP 3000.', 'I can go up to PHP 4500 now.'],
+    ['Maghanap ng GPU na hanggang PHP 3000.', 'Ay, hanggang PHP 4500 na pala ang budget ko.'],
+    ['Pangita ug GPU hangtod PHP 3000.', 'Pwede diay hangtod PHP 4500 ang budget nako.'],
+    ['Pangitaa ang GPU nga hasta PHP 3000.', 'Hasta PHP 4500 na gali ang akon budget.'],
+]);
+
+test('a Sagay stock follow-up uses the previously selected named product', function () {
+    Branch::factory()->create(['city' => config('battlefront.operational_branch_city')]);
+    $keyboard = Product::factory()->available()->for(Category::factory()->state(['name' => 'Peripherals']))->create([
+        'name' => 'Benchmark Pavo Wireless Keyboard',
+    ]);
+    $chat = app(ChatbotConversation::class);
+    $initial = $chat->respond('Show the Benchmark Pavo Wireless Keyboard.', null, null, 'named-stock-follow-up');
+    $keyboard->inventory()->update(['quantity' => 0]);
+    $reply = $chat->respond('Is that one in stock in Sagay?', null, $initial['context_token'], 'named-stock-follow-up');
+
+    expect($reply['message'])->toContain($keyboard->name, 'Currently out of stock at Sagay.');
+});
+
+test('explicit peripheral searches exclude related devices and accessories', function () {
+    $category = Category::factory()->create(['name' => 'Peripherals']);
+    $products = collect([
+        'Orbit Keyboard', 'Orbit Keyboard and Mouse Combo', 'Orbit Numeric Keypad',
+        'Orbit Mouse', 'Orbit Mouse Pad', 'Orbit Keyboard Cover',
+    ])->mapWithKeys(fn (string $name): array => [
+        $name => Product::factory()->available()->for($category)->create([
+            'name' => $name, 'price' => 500, 'description' => 'Works with a keyboard or mouse.',
+        ])->id,
+    ]);
+
+    $reply = app(ChatbotConversation::class)->respond('Show me keyboards under PHP 600.', null, null, 'peripherals');
+    expect($reply['message'])->toContain('Orbit Keyboard')->not->toContain('Orbit Keyboard and Mouse Combo', 'Orbit Numeric Keypad', 'Orbit Mouse');
+
+    $catalog = app(ProductCatalogRepository::class);
+    $ids = $products->values()->all();
+    foreach ([
+        'keyboard' => 'Orbit Keyboard', 'mouse' => 'Orbit Mouse', 'numeric keypad' => 'Orbit Numeric Keypad',
+        'mouse pad' => 'Orbit Mouse Pad', 'keyboard cover' => 'Orbit Keyboard Cover',
+        'keyboard and mouse combo' => 'Orbit Keyboard and Mouse Combo',
+    ] as $query => $name) {
+        expect($catalog->chatbotCandidates($query, ids: $ids)->modelKeys())->toBe([$products[$name]]);
+    }
+});
+
+test('named Sagay stock questions distinguish confirmed zero stock from unknown inventory', function (bool $confirmed) {
+    $sagay = config('battlefront.operational_branch_city');
+    Branch::factory()->create(['city' => $sagay]);
+    $product = Product::factory()->for(Category::factory()->state(['name' => 'Graphics Card']))->create(['name' => 'Benchmark Nova GPU']);
+    if ($confirmed) {
+        Inventory::factory()->for($product)->create(['quantity' => 0]);
+    }
+
+    $reply = app(ChatbotConversation::class)->respond('Is the Benchmark Nova GPU in stock at '.$sagay.'?', null, null, 'exact-stock');
+
+    if ($confirmed) {
+        expect($reply['message'])->toContain('Benchmark Nova GPU', 'Currently out of stock at Sagay.');
+    } else {
+        expect($reply['message'])->not->toContain('Currently out of stock at Sagay.');
+    }
+    Http::assertNothingSent();
+})->with(['confirmed zero' => true, 'unknown inventory' => false]);
+
+test('an available pa follow-up checks the named product again', function () {
+    $product = Product::factory()->available()->for(Category::factory()->state(['name' => 'Graphics Card']))->create(['name' => 'Benchmark Atlas GPU']);
+    $chat = app(ChatbotConversation::class);
+    $first = $chat->respond('Naa moy Benchmark Atlas GPU?', null, null, 'regional-stock');
+    $product->inventory()->update(['quantity' => 0]);
+
+    $reply = $chat->respond('Available pa?', null, $first['context_token'], 'regional-stock');
+
+    expect($reply['language'])->toBe('ceb');
+    expect($reply['message'])->toContain('Benchmark Atlas GPU', 'Currently out of stock at Sagay.');
+    Http::assertNothingSent();
+});
 
 test('short Hiligaynon availability wording starts a fresh keyboard search after compound requests', function (string $question) {
     config(['scout.driver' => 'null', 'ai_integration.localization_enabled' => true]);

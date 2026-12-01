@@ -24,6 +24,7 @@ class ChatbotMultipartAnswerAgent extends ChatbotEvidenceAgent
             'part_id' => $schema->string()->enum(['a', 'b', 'c'])->required(),
             'answer' => $schema->string()->required(),
             'evidence_ids' => $schema->array()->items($schema->string())->required(),
+            ...$this->claimsSchema($schema),
         ]))->required()];
     }
 }
