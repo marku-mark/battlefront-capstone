@@ -133,9 +133,16 @@ class ChatbotBranchAvailability
         $catalog = app(CatalogSearchIntent::class);
         $previous = ($state['active'] ?? null) === 'product' ? ($state['model_constraints'] ?? []) : [];
         $family = $previous['search_query'] ?? '';
-        $price = app(ChatbotPriceIntent::class)->resolve($query);
         $modelLed = config('ai_integration.enabled')
             && (config('ai_integration.model_led') || config('ai_integration.full_catalog_pipeline'));
+        if (! $modelLed && $family !== '' && preg_match('/^(?:any price|no budget(?: limit)?|any brand|all brands|any branch|all branches)$/iu', $query)) {
+            return [...$this->localIntent($message, $state),
+                'intent' => ($previous['intent'] ?? null) === 'branch_availability' ? 'branch_availability' : 'discovery',
+                'search_query' => $family,
+                'availability' => $previous['availability'] ?? 'any',
+                'reference' => 'previous'];
+        }
+        $price = app(ChatbotPriceIntent::class)->resolve($query);
         $recommendation = preg_match('/^(?:(?:can|could) you )?(?:recommend|suggest)(?: (?:me|a|an|some))* (.+)$/iu', $price['query'], $request);
         $stock = preg_match('/^(?:do you (?:have|sell|carry)|available|show(?: me)?(?: a| an| some)?|maghanap ng|pangita and|pangitaa ang) (.+)$/iu', trim($language->withoutStockTiming($price['query'])), $stockRequest);
         $requested = trim($recommendation ? $request[1] : ($stock ? $stockRequest[1] : ''), ' .?!');

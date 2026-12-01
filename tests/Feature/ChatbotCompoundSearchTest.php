@@ -13,6 +13,32 @@ use App\Services\Chatbot\ChatbotMultipartResponse;
 use App\Services\Chatbot\ModelLedChatbot;
 use Illuminate\Support\Facades\Http;
 
+test('a mobile multipart choice applies only to its original product section', function () {
+    config(['scout.driver' => 'null']);
+    $graphics = Category::factory()->create(['name' => 'Graphics Card']);
+    $peripherals = Category::factory()->create(['name' => 'Peripherals']);
+    $gpu = Product::factory()->available()->for($graphics)->create([
+        'name' => 'Atlas GPU', 'price' => 4000, 'discount_price' => null,
+    ]);
+    $keyboards = collect([900, 1500])->map(fn (int $price): Product => Product::factory()->available()->for($peripherals)->create([
+        'name' => "Pavo Wireless Keyboard $price", 'price' => $price, 'discount_price' => null,
+    ]));
+
+    $original = $this->postJson('/api/v1/chatbot', ['message' => 'Find a GPU under PHP 4500 and a wireless keyboard under PHP 1000.'])
+        ->assertOk()->assertJsonPath('data.presentation.sections.0.products.0.id', $gpu->id)
+        ->assertJsonPath('data.presentation.sections.1.products.0.id', $keyboards[0]->id);
+    $section = $original->json('data.presentation.sections.1');
+
+    $reply = $this->postJson('/api/v1/chatbot', [
+        'message' => collect($section['choices'])->firstWhere('label', 'Any price')['question'],
+        'context_token' => $original->json('data.context_token'),
+        'choice_token' => $section['choice_context'],
+    ])->assertOk()->assertJsonCount(2, 'data.presentation.products');
+
+    expect(collect($reply->json('data.presentation.products'))->pluck('id')->sort()->values()->all())
+        ->toBe($keyboards->pluck('id')->all());
+});
+
 test('a request to find two products applies each budget to its own catalog search', function (string $question) {
     $graphics = Category::factory()->create(['name' => 'Graphics Card']);
     $peripherals = Category::factory()->create(['name' => 'Peripherals']);

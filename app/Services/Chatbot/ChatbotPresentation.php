@@ -163,6 +163,7 @@ class ChatbotPresentation
     public function withoutProductFields(string $text, array $products, string $language): string
     {
         $names = array_map(fn (string $name): string => Str::lower(Str::squish($name)), array_column($products, 'name'));
+        usort($names, fn (string $first, string $second): int => strlen($second) <=> strlen($first));
         $notices = [...array_column($products, 'demo_notice'), ...array_column($products, 'notice')];
         $lines = [];
         $inProduct = false;
@@ -192,7 +193,7 @@ class ChatbotPresentation
 
         $paragraphs = array_map(function (string $paragraph) use ($names, $language): string {
             $paragraph = $this->condenseAvailabilityList($paragraph, $names, $language);
-            if ($this->isProductFactListing($paragraph, $names)) {
+            if ($this->isProductFactListing($paragraph, $names) || $this->isProductNameList($paragraph, $names)) {
                 return '';
             }
             $first = null;
@@ -207,10 +208,81 @@ class ChatbotPresentation
                 return preg_replace('/(?:^|(?<=[.!?])\s+)(?:Mao kini ang|Mao ni ang|These are|They are)\s*$/iu', '', $opening) ?? $opening;
             }
 
-            return $paragraph;
+            $lines = preg_split('/\R/u', $paragraph) ?: [];
+            $cleaned = array_map(function (string $line) use ($names): string {
+                $sentences = preg_split('/(?<=[.!?])\h+(?=[\p{Lu}*])/u', $line) ?: [];
+
+                $sentences = array_filter($sentences, fn (string $sentence): bool => ! $this->isProductNameList($sentence, $names)
+                    && ! $this->isProductFactListing($sentence, $names));
+
+                return implode(' ', array_map(fn (string $sentence): string => $this->withoutLeadingCardPrice($sentence, $names), $sentences));
+            }, $lines);
+
+            return implode("\n", array_filter($cleaned, fn (string $line): bool => trim($line) !== ''));
         }, $paragraphs);
 
         return trim(implode("\n\n", array_filter($paragraphs, fn (string $paragraph): bool => $paragraph !== '')));
+    }
+
+    /** @param list<string> $names */
+    private function withoutLeadingCardPrice(string $text, array $names): string
+    {
+        foreach ($names as $name) {
+            if ($name === '') {
+                continue;
+            }
+
+            $pattern = '/^('.$this->productNameExpression($name).')\h+(?:(?:is\h+)?priced\h+at|is|costs?|tag)\h+'
+                .'(?:PHP|₱)\h*[\d,]+(?:\.\d{1,2})?\h*(?:,\h*)?\h+(?:and|kag|ug|og|at)\h+(?:(its|it)\h+)?(?=\p{L})/iu';
+            $cleaned = preg_replace_callback($pattern, static fn (array $match): string => $match[1].(mb_strtolower($match[2] ?? '') === 'its' ? "'s " : ' '), $text);
+            if ($cleaned !== null && $cleaned !== $text) {
+                return $cleaned;
+            }
+        }
+
+        return $text;
+    }
+
+    /** @param list<string> $names */
+    private function isProductNameList(string $text, array $names): bool
+    {
+        $plain = preg_replace('/(?:^|\R)\s*(?:[-*•]|\d+[.)])\s+|\*\*|\x60/u', '', trim($text)) ?? $text;
+        $matched = false;
+        foreach ($names as $name) {
+            if ($name !== '') {
+                $plain = preg_replace($this->productNamePattern($name), '', $plain, -1, $count) ?? $plain;
+                $matched = $matched || $count > 0;
+            }
+        }
+
+        return $matched && preg_match('/^(?:[\s,;.!:•-]|\b(?:and|kag|ug|og|at)\b)*$/iu', $plain) === 1;
+    }
+
+    /** @param array<string, mixed> $presentation
+     * @return array<string, mixed>
+     */
+    public function finalize(array $presentation, string $language): array
+    {
+        if (($presentation['products'] ?? []) !== []) {
+            $products = collect($presentation['products'])->unique('id')->values()->all();
+            $intro = $this->withoutProductFields($presentation['intro'], $products, $language);
+            $intro = preg_replace('/(?:^|\R)\s*(?:[-*•]|\d+[.)])\s*$/u', '', $intro) ?? $intro;
+            $presentation['intro'] = trim($intro) ?: $this->catalogOpening($language);
+            $presentation['products'] = $products;
+        }
+
+        if (($presentation['query'] ?? '') !== '') {
+            $presentation['actions'] = array_values(array_filter($presentation['actions'] ?? [], fn (array $action): bool => $action['kind'] !== 'catalog'
+                || ($action['query'] ?? '') !== $presentation['query']));
+        }
+
+        if (isset($presentation['sections'])) {
+            $presentation['sections'] = array_map(fn (array $section): array => $this->finalize($section, $language), $presentation['sections']);
+        }
+
+        $presentation['choices'] = collect($presentation['choices'] ?? [])->unique('question')->values()->all();
+
+        return $presentation;
     }
 
     /** @param list<string> $names */

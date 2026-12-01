@@ -9,10 +9,89 @@ use App\Models\Category;
 use App\Models\Product;
 use App\Repositories\Catalog\CatalogSearch;
 use App\Services\Chatbot\ChatbotConversation;
+use App\Services\Chatbot\ChatbotConversationToken;
 use App\Services\Chatbot\ChatbotLanguage;
 use App\Services\Chatbot\ChatbotPresentation;
 use App\Services\Chatbot\PublicChatbotQuery;
 use App\Services\Chatbot\SemanticCatalogCandidates;
+
+test('an earlier Hiligaynon price choice resumes its original RAM search with current facts', function () {
+    config(['scout.driver' => 'null', 'ai_integration.memory.enabled' => true, 'ai_integration.localization_enabled' => true]);
+    $memory = Category::factory()->create(['name' => 'RAM']);
+    $budgetRam = Product::factory()->available()->for($memory)->create([
+        'name' => 'Atlas DDR4 RAM', 'price' => 850, 'discount_price' => null,
+    ]);
+    $premiumRam = Product::factory()->available()->for($memory)->create([
+        'name' => 'Beacon DDR4 RAM', 'price' => 1450, 'discount_price' => null,
+    ]);
+    $storage = Category::factory()->create(['name' => 'SSD']);
+    $ssd = Product::factory()->available()->for($storage)->create([
+        'name' => 'Beacon SATA SSD', 'price' => 850, 'discount_price' => null,
+    ]);
+    $this->withSession([]);
+    $this->withCredentials()->withCookie(config('session.cookie'), session()->getId());
+
+    $first = $this->postJson('/chatbot', ['message' => 'May ara kamo RAM under 1k?'])->assertOk();
+    $choice = collect($first->json('presentation.choices'))->firstWhere('label', 'Bisan ano nga presyo');
+    $first->assertJsonPath('presentation.products.0.id', $budgetRam->id)
+        ->assertJsonCount(1, 'presentation.products');
+    expect($choice)->not->toBeNull();
+
+    $latest = $this->postJson('/chatbot', [
+        'message' => 'Do you have Beacon SATA SSD?', 'context_token' => $first->json('context_token'),
+    ])->assertOk()->assertJsonPath('presentation.products.0.id', $ssd->id);
+    $premiumRam->update(['price' => 1550]);
+
+    $resumed = $this->postJson('/chatbot', [
+        'message' => $choice['question'],
+        'context_token' => $latest->json('context_token'),
+        'choice_token' => $first->json('presentation.choice_context'),
+    ])->assertOk()->assertJsonCount(2, 'presentation.products');
+
+    expect(collect($resumed->json('presentation.products'))->keyBy('id')->get($premiumRam->id)['price'])->toBe('1550.00');
+    expect($resumed->json('message'))->not->toContain($ssd->name);
+    $this->postJson('/chatbot', [
+        'message' => 'under 1k', 'context_token' => $resumed->json('context_token'),
+    ])->assertOk()->assertJsonCount(1, 'presentation.products')->assertJsonPath('presentation.products.0.id', $budgetRam->id);
+});
+
+test('a choice token rejects tampering, another owner, a different choice, and expiry', function () {
+    $tokens = app(ChatbotConversationToken::class);
+    $subject = 'api:guest:guest';
+    $token = $tokens->encodeChoice(['active' => 'product'], ['Any price'], $subject);
+    $other = $tokens->encodeChoice(['active' => 'product'], ['Any price'], 'another-session:guest');
+
+    $this->postJson('/api/v1/chatbot', ['message' => 'Any price', 'choice_token' => $token])->assertOk();
+    foreach ([[$token.'broken', 'Any price'], [$other, 'Any price'], [$token, 'Any brand']] as [$choiceToken, $message]) {
+        $this->postJson('/api/v1/chatbot', ['message' => $message, 'choice_token' => $choiceToken])
+            ->assertUnprocessable()->assertJsonValidationErrors('choice_token');
+    }
+    $this->travel(16)->minutes();
+    $this->postJson('/api/v1/chatbot', ['message' => 'Any price', 'choice_token' => $token])
+        ->assertUnprocessable()->assertJsonValidationErrors('choice_token');
+});
+
+test('the final formatter removes repeated names and facts while keeping recommendations and warnings', function (string $details) {
+    $formatter = app(ChatbotPresentation::class);
+    $card = [
+        'id' => 7, 'name' => 'Atlas RAM', 'price' => 900, 'stock' => 'In stock at Sagay',
+        'labels' => ['name' => 'Product name', 'price' => 'Price', 'stock' => 'Availability', 'view' => 'View Product'],
+    ];
+    $presentation = $formatter->finalize([
+        'intro' => "Here are matching options:\n- **Atlas RAM**\n\n".$details,
+        'products' => [$card, $card],
+        'query' => 'RAM',
+        'actions' => [['kind' => 'catalog', 'query' => 'RAM'], ['kind' => 'product', 'id' => 7], ['kind' => 'branches']],
+    ], 'en');
+
+    expect($presentation['intro'])->toBe("Here are matching options:\n\nAtlas RAM requires a DDR4 board.")
+        ->and($presentation['products'])->toBe([$card])
+        ->and($presentation['actions'])->toBe([['kind' => 'product', 'id' => 7], ['kind' => 'branches']]);
+    expect(substr_count($formatter->plainText($presentation, ''), 'PHP 900.00'))->toBe(1);
+})->with([
+    'Atlas RAM costs PHP 900.00. Atlas RAM requires a DDR4 board.',
+    'Atlas RAM costs PHP 900.00 and requires a DDR4 board.',
+]);
 
 test('conversational stock summaries leave one natural opening above authoritative cards', function (string $summary, string $opening) {
     $presentation = app(ChatbotPresentation::class)->build([
@@ -419,7 +498,8 @@ test('Cebuano motherboard follow-ups preserve one card per product when brand is
     $brand = $chat->respond('kanang biostar na mobo', null, $first['context_token'], 'cebuano-stock');
     $clear = collect($brand['presentation']['choices'])->firstWhere('label', 'Bisan unsang brand');
     expect($clear)->not->toBeNull($brand['message']);
-    $all = $chat->respond($clear['question'], null, $brand['context_token'], 'cebuano-stock');
+    $latest = $chat->respond('Where is your store?', null, $brand['context_token'], 'cebuano-stock');
+    $all = $chat->respond($clear['question'], null, $latest['context_token'], 'cebuano-stock', $brand['presentation']['choice_context']);
 
     foreach ([[$first, $boards], [$brand, $boards->take(3)], [$all, $boards]] as [$reply, $expected]) {
         $products = $reply['presentation']['products'];

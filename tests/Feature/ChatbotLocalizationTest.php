@@ -40,7 +40,8 @@ test('reviewed wording preserves dynamic values and rejects altered or incomplet
             ->and($localized->text('Does that budget apply to both product types, or only RAM?', 'hil'))->toContain('RAM')
             ->and($localized->text('Sagay stock information is unavailable.', 'hil'))->not->toContain('Altered')
             ->and($wording->examples('tl'))->toBe([])
-            ->and((new ChatbotEvidenceAgent([], $wording->examples('hil')))->instructions())->toContain('Sample style only.');
+            ->and((new ChatbotEvidenceAgent([], $wording->examples('hil')))->instructions())->toContain('Sample style only.')
+            ->and((new ChatbotEvidenceAgent([], $wording->examples('hil'), openingOnly: true))->instructions())->toContain('Sample style only.');
     } finally {
         unlink($path);
     }

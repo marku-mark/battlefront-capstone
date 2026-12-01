@@ -10,6 +10,8 @@ use JsonException;
 
 class ChatbotConversationToken
 {
+    public const MAX_LENGTH = 16384;
+
     public function __construct(private ChatbotMemory $memory) {}
 
     /** @param array<string, mixed> $state */
@@ -43,23 +45,8 @@ class ChatbotConversationToken
     /** @return array<string, mixed> */
     public function decode(?string $token, string $subject): array
     {
-        if ($token === null) {
-            return [];
-        }
-
-        try {
-            $payload = json_decode(Crypt::decryptString($token), true, flags: JSON_THROW_ON_ERROR);
-        } catch (DecryptException|JsonException) {
-            return [];
-        }
-
-        if (! is_array($payload)
-            || ! in_array($payload['version'] ?? null, [1, 2], true)
-            || ! is_string($payload['subject'] ?? null)
-            || ! hash_equals(hash('sha256', $subject), $payload['subject'])
-            || ! is_int($payload['expires_at'] ?? null)
-            || $payload['expires_at'] <= now()->timestamp
-            || ! is_array($payload['state'] ?? null)) {
+        $payload = $this->open($token, $subject);
+        if ($payload === null || ! in_array($payload['version'], [1, 2], true)) {
             return [];
         }
 
@@ -75,5 +62,61 @@ class ChatbotConversationToken
 
             return [];
         }
+    }
+
+    /** @param array<string, mixed> $state
+     * @param  list<string>  $questions
+     */
+    public function encodeChoice(array $state, array $questions, string $subject): ?string
+    {
+        unset($state['_memory'], $state['last_question']);
+        $token = Crypt::encryptString(json_encode([
+            'version' => 3,
+            'subject' => hash('sha256', $subject),
+            'expires_at' => now()->addMinutes(15)->timestamp,
+            'state' => $state,
+            'questions' => array_map(fn (string $question): string => hash('sha256', trim($question)), $questions),
+        ], JSON_THROW_ON_ERROR));
+
+        return strlen($token) <= self::MAX_LENGTH ? $token : null;
+    }
+
+    /** @return array<string, mixed>|null */
+    public function decodeChoice(string $token, string $question, string $subject): ?array
+    {
+        $payload = $this->open($token, $subject);
+        if ($payload === null || $payload['version'] !== 3
+            || ! is_array($payload['questions'] ?? null)
+            || ! in_array(hash('sha256', trim($question)), $payload['questions'], true)) {
+            return null;
+        }
+
+        return $payload['state'];
+    }
+
+    /** @return array<string, mixed>|null */
+    private function open(?string $token, string $subject): ?array
+    {
+        if ($token === null || strlen($token) > self::MAX_LENGTH) {
+            return null;
+        }
+
+        try {
+            $payload = json_decode(Crypt::decryptString($token), true, flags: JSON_THROW_ON_ERROR);
+        } catch (DecryptException|JsonException) {
+            return null;
+        }
+
+        if (! is_array($payload)
+            || ! is_int($payload['version'] ?? null)
+            || ! is_string($payload['subject'] ?? null)
+            || ! hash_equals(hash('sha256', $subject), $payload['subject'])
+            || ! is_int($payload['expires_at'] ?? null)
+            || $payload['expires_at'] <= now()->timestamp
+            || ! is_array($payload['state'] ?? null)) {
+            return null;
+        }
+
+        return $payload;
     }
 }

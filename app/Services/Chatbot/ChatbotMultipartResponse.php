@@ -109,6 +109,7 @@ class ChatbotMultipartResponse
                 $query = $part['search_query'];
                 $category = ChatbotQueryCategory::Product;
                 $context = [];
+                $previousConstraints = [];
                 $boundary = app(ClassifyChatbotInquiry::class);
                 $resolved = false;
                 if ($part['intent'] === 'private' || $boundary->execute($query)['category'] === ChatbotQueryCategory::Order
@@ -142,6 +143,7 @@ class ChatbotMultipartResponse
                         } else {
                             unset($partState['model_constraints'], $partState['references']['product']);
                         }
+                        $previousConstraints = $partState['model_constraints'] ?? [];
                         $context = app(ChatbotCatalogSelection::class)->select($query, $part, $partState);
                         if (isset($context['selection_constraints'])) {
                             $saved = app(ChatbotCompoundRequest::class)->bounded([$part])[0];
@@ -167,6 +169,7 @@ class ChatbotMultipartResponse
                     'maximum_php' => isset($context['selection_constraints']) ? ($context['selection_constraints']['price']['maximum'] ?? null) : $part['maximum_php'],
                     'minimum_php' => $context['selection_constraints']['price']['minimum'] ?? null,
                     'resolved_constraints' => $context['selection_constraints'] ?? [],
+                    'conversation' => app(ChatbotIntentState::class)->replyContext($part, $previousConstraints, $context['selection_constraints'] ?? []),
                     'excluded_terms' => $context['selection_constraints']['excluded_brands'] ?? $part['excluded_brands'], 'language' => $language,
                 ]];
                 $text = preg_replace('/^Here are [^\n]+\.\s*/u', '', $text) ?? $text;
@@ -175,7 +178,17 @@ class ChatbotMultipartResponse
                 $presentation = app(ChatbotPresentation::class)->build([
                     'category' => $category, 'message' => $text,
                 ], $context, in_array($part['intent'], ['comparison', 'recommendation', 'compatibility'], true) ? $part['intent'].' '.$query : $query, $customer, $language);
-                $presentations[] = ['heading' => $this->heading($part), ...$presentation];
+                $section = ['heading' => $this->heading($part), ...$presentation];
+                if (isset($context['selection_constraints'])) {
+                    $section['_choice_state'] = [
+                        'active' => $category->value,
+                        'language' => $language,
+                        ...array_intersect_key($state, ['language_preference' => true]),
+                        'model_constraints' => $context['selection_constraints'],
+                        'references' => ['product' => array_column($context['products'] ?? [], 'id')],
+                    ];
+                }
+                $presentations[] = $section;
             }
         }
         unset($state['references']['product'], $state['model_constraints'], $state['pending_catalog'], $state['pending_clarification']);
@@ -199,9 +212,6 @@ class ChatbotMultipartResponse
                         $start += mb_strlen($section['heading'].":\n\n");
                         $end = isset($presentations[$index + 1]) ? mb_strpos($draft['text'], $presentations[$index + 1]['heading'].":\n\n", $start) : false;
                         $intro = trim($end === false ? mb_substr($draft['text'], $start) : mb_substr($draft['text'], $start, $end - $start));
-                        if ($section['products'] !== []) {
-                            $intro = app(ChatbotPresentation::class)->withoutProductFields($intro, $section['products'], $language);
-                        }
                         if ($intro !== '') {
                             $section['intro'] = $intro;
                         }
@@ -222,9 +232,10 @@ class ChatbotMultipartResponse
                         $presentation['actions'][] = $action;
                     }
                 }
-                $presentation['choices'] = array_slice([...$presentation['choices'], ...$section['choices']], 0, 6);
             }
-            $result['message'] = app(ChatbotPresentation::class)->plainText($presentation, $result['message']);
+            $formatter = app(ChatbotPresentation::class);
+            $presentation = $formatter->finalize($presentation, $language);
+            $result['message'] = $formatter->plainText($presentation, $result['message']);
         }
 
         Log::info('Chatbot multipart reply completed.', [

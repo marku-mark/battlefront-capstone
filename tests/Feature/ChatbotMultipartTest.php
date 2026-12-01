@@ -275,17 +275,21 @@ test('combined multipart generation requires complete scoped evidence and review
 test('one section follow ups retain reviewed model wording and authoritative product cards', function () {
     config(['ai_integration.gemini.max_calls' => 3]);
     $ram = Product::factory()->available()->for(Category::factory()->state(['name' => 'RAM']))->create(['name' => 'Atlas RAM', 'price' => 3000, 'discount_price' => null]);
-    $part = multipartIntent(['category_key' => 'memory', 'search_query' => 'RAM', 'product_mentions' => [], 'intent' => 'discovery']);
+    $part = multipartIntent(['category_key' => 'memory', 'search_query' => 'RAM', 'product_mentions' => [], 'intent' => 'discovery',
+        'operation' => 'refine', 'reference' => 'previous', 'constraint_updates' => ['budget' => 'clear']]);
     ChatbotMultipartAnswerAgent::fake([['answers' => [
         ['part_id' => 'a', 'answer' => "Here is the matching RAM option.\n\nAtlas RAM costs PHP 3,000.00. In stock at Sagay.", 'evidence_ids' => ['a:product:'.$ram->id]],
     ]]])->preventStrayPrompts();
     ChatbotValidationAgent::fake([['verdict' => 'approve']])->preventStrayPrompts();
     app(ChatbotProviderBudget::class)->reset();
-    $reply = app(ChatbotMultipartResponse::class)->respond([$part], false, [], null, 'en');
+    $reply = app(ChatbotMultipartResponse::class)->respond([$part], false, [
+        'multipart_sections' => [['intent' => $part, 'constraints' => ['price' => ['maximum' => '2000.00']], 'product_ids' => []]],
+    ], null, 'en');
     expect($reply['source'])->toBe('gemini');
     expect($reply['message'])->toContain('Here is the matching RAM option.', 'Product name:', 'Price:', 'Availability:', 'Link: View Product')
         ->not->toContain('Atlas RAM costs PHP 3,000.00');
     expect($reply['presentation']['sections'][0]['products'][0]['id'])->toBe($ram->id);
+    ChatbotMultipartAnswerAgent::assertPrompted(fn ($prompt): bool => str_contains($prompt->prompt, '"conversation":{"turn":"refine","constraint_changes":{"budget":"cleared"}}'));
     Http::assertNothingSent();
 });
 

@@ -259,3 +259,26 @@ test('multipart presentations retain bounded labeled product sections through sa
     assert.equal(result.sections[0].sections, undefined);
     assert.equal(safePresentation({ intro: 'Ordinary reply' }).sections, undefined);
 });
+
+test('transcript keeps a section choice token with its own original expiry', () => {
+    const browser = storage();
+    const now = Date.now();
+    const originalExpiry = Math.floor(now / 1000) + 120;
+    const section = {
+        heading: 'Memory',
+        intro: 'Matching RAM',
+        choice_context: 'original-ram',
+        choice_expires_at: originalExpiry,
+        choices: [{ label: 'Any price', question: 'Any price' }],
+    };
+    writeChatTranscript(browser, 'guest-a', {
+        messages: [{ role: 'assistant', content: 'Matches', presentation: { intro: '', sections: [section] } }],
+        draft: 'SSD',
+    }, now + 60000);
+
+    const restored = readChatTranscript(browser, 'guest-a', now).messages[0].presentation.sections[0];
+    assert.equal(restored.choice_context, 'original-ram');
+    assert.equal(restored.choice_expires_at, originalExpiry);
+    assert.equal(restored.choices[0].question, 'Any price');
+    assert.equal(safePresentation({ ...section, choice_context: 'x'.repeat(16385) }).choice_context, undefined);
+});

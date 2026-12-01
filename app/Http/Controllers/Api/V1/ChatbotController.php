@@ -22,6 +22,7 @@ class ChatbotController extends Controller
             $customer,
             $validated['context_token'] ?? null,
             $accessToken === null ? 'api:guest' : 'api:token:'.$accessToken->getKey(),
+            $validated['choice_token'] ?? null,
         ));
     }
 }

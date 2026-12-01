@@ -287,6 +287,42 @@ for (const succeeds of [true, false]) {
     });
 }
 
+test('an earlier choice sends its saved context while a rejected choice preserves the current topic and draft', async () => {
+    const requestError = { value: '' };
+    const context = {
+        transcriptExpiresAt: 0,
+        scheduleExpiry() {},
+        conversationVersion: 1,
+        messages: { value: [] },
+        pendingMessage: { value: '' },
+        inputError: { value: '' },
+        requestError,
+        inquiry: {
+            message: 'Unfinished SSD question',
+            context_token: 'current-ssd',
+            clearErrors() {},
+            post(url, callbacks) {
+                assert.equal(this.message, 'Bisan ano nga presyo');
+                assert.equal(this.context_token, 'current-ssd');
+                assert.equal(this.choice_token, 'earlier-ram');
+                callbacks.onError({ choice_token: 'Ask your question again.' });
+            },
+        },
+        setTimeout,
+        clearTimeout,
+        scrollToLatest() {},
+        ChatbotController: { store: { url: () => '/chatbot' } },
+    };
+    await runInNewContext(`(${functionSource('submitMessage')})`, context)(
+        'Bisan ano nga presyo', false, 'earlier-ram',
+    );
+    assert.equal(context.inquiry.context_token, 'current-ssd');
+    assert.equal(context.inquiry.message, 'Unfinished SSD question');
+    assert.equal(context.inquiry.choice_token, null);
+    assert.equal(requestError.value, 'Ask your question again.');
+    assert.equal(context.messages.value.length, 0);
+});
+
 for (const [name, event, shouldSubmit] of [
     ['Enter submits instead of inserting a new line', { key: 'Enter' }, true],
     [
@@ -356,6 +392,12 @@ test('product links follow their full descriptions without duplicating the botto
         assert.equal(context.remaining(message)[0], browse);
     }
     assert.equal(context.paragraphs({ content: 'Hello' })[0].text, 'Hello');
+    assert.equal(context.paragraphs({ content: 'Full multipart reply', presentation: { intro: '' } }, true).length, 0);
+    assert.equal(context.remaining({ presentation: {
+        intro: 'Matching RAM',
+        query: 'RAM',
+        actions: [{ kind: 'catalog', query: 'RAM' }],
+    } }).length, 0);
     const compact = context.paragraphs({ presentation: {
         intro: 'PRINTER CANON PIXMA E410.\nPresyo: PHP 3,900.00.\nStock sa Sagay: 1 ang available.\n\nPRINTER EPSON ECOTANK L121.\nPresyo: PHP 5,495.00.\nStock sa Sagay: 17 ang available.',
         actions: [

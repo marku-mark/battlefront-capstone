@@ -16,6 +16,7 @@ use App\Repositories\Catalog\CatalogSearchIntent;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 class ChatbotConversation
@@ -32,14 +33,20 @@ class ChatbotConversation
     ) {}
 
     /** @return array{message: string, source: string, context_token: string|null, language: string, presentation: array<string, mixed>} */
-    public function respond(string $message, ?User $customer, ?string $token, string $contextScope): array
+    public function respond(string $message, ?User $customer, ?string $token, string $contextScope, ?string $choiceToken = null): array
     {
+        $subject = $contextScope.':'.($customer?->getKey() ?? 'guest');
+        $choiceState = $choiceToken === null ? null : $this->tokens->decodeChoice($choiceToken, $message, $subject);
+        if ($choiceToken !== null && $choiceState === null) {
+            throw ValidationException::withMessages(['choice_token' => 'This follow-up is no longer available. Please ask your question again.']);
+        }
+
         $trace = app(ChatbotFailureTrace::class);
         $trace->reset();
         $started = hrtime(true);
         try {
             [$response, $state] = app(MatchChatbotKnowledge::class)->withinTurn(
-                fn (): array => $this->respondWithPresentation($message, $customer, $token, $contextScope),
+                fn (): array => $this->respondWithPresentation($message, $customer, $token, $subject, $choiceState),
             );
         } catch (Throwable $exception) {
             $trace->record('application_error', 'application');
@@ -51,11 +58,17 @@ class ChatbotConversation
         return $response;
     }
 
-    /** @return array{0: array{message: string, source: string, context_token: string|null, language: string, presentation: array<string, mixed>}, 1: array<string, mixed>} */
-    private function respondWithPresentation(string $message, ?User $customer, ?string $token, string $contextScope): array
+    /** @param array<string, mixed>|null $choiceState
+     * @return array{0: array{message: string, source: string, context_token: string|null, language: string, presentation: array<string, mixed>}, 1: array<string, mixed>}
+     */
+    private function respondWithPresentation(string $message, ?User $customer, ?string $token, string $subject, ?array $choiceState): array
     {
-        $response = $this->respondToMessage($message, $customer, $token, $contextScope);
-        $subject = $contextScope.':'.($customer?->getKey() ?? 'guest');
+        $currentState = $this->tokens->decode($token, $subject);
+        $state = $choiceState ?? $currentState;
+        if ($choiceState !== null && isset($currentState['language_preference'])) {
+            $state['language_preference'] = $currentState['language_preference'];
+        }
+        $response = $this->respondToMessage($message, $customer, $state, $subject);
         $responseState = $this->tokens->decode($response['context_token'], $subject);
         $response['language'] ??= $responseState['language'] ?? $this->language->select($message);
         $response['presentation'] ??= app(ChatbotPresentation::class)->build([
@@ -81,6 +94,11 @@ class ChatbotConversation
                 $response['presentation']['choices'][] = ['label' => $product['name'], 'question' => $product['name']];
             }
         }
+        $response['presentation'] = app(ChatbotPresentation::class)->finalize($response['presentation'], $response['language']);
+        foreach ($response['presentation']['sections'] ?? [] as $index => $section) {
+            $response['presentation']['sections'][$index] = $this->attachChoiceContext($section, $section['_choice_state'] ?? $responseState, $subject);
+        }
+        $response['presentation'] = $this->attachChoiceContext($response['presentation'], $responseState, $subject);
         if ($this->memory->enabled($subject) && $response['context_token'] !== null) {
             try {
                 $this->memory->recordTurn($responseState, $subject, $message, $response['message']);
@@ -92,12 +110,28 @@ class ChatbotConversation
         return [$response, $responseState];
     }
 
-    /** @return array{message: string, source: string, context_token: string|null, language?: string, presentation?: array<string, mixed>|null} */
-    private function respondToMessage(string $message, ?User $customer, ?string $token, string $contextScope): array
+    /** @param array<string, mixed> $presentation
+     * @param  array<string, mixed>  $state
+     * @return array<string, mixed>
+     */
+    private function attachChoiceContext(array $presentation, array $state, string $subject): array
     {
-        $subject = $contextScope.':'.($customer?->getKey() ?? 'guest');
-        $state = $this->tokens->decode($token, $subject);
+        unset($presentation['_choice_state']);
+        if (($presentation['choices'] ?? []) !== []) {
+            $presentation['choice_context'] = $this->tokens->encodeChoice($state, array_column($presentation['choices'], 'question'), $subject);
+            if ($presentation['choice_context'] !== null) {
+                $presentation['choice_expires_at'] = now()->addMinutes(15)->timestamp;
+            }
+        }
 
+        return $presentation;
+    }
+
+    /** @param array<string, mixed> $state
+     * @return array{message: string, source: string, context_token: string|null, language?: string, presentation?: array<string, mixed>|null}
+     */
+    private function respondToMessage(string $message, ?User $customer, array $state, string $subject): array
+    {
         if ($this->chatbot->containsSensitiveInput($message)) {
             $language = $state['language_preference'] ?? $this->language->select($message, $state['language'] ?? null);
             $result = $this->chatbot->respond($message, $customer, language: $language);
@@ -509,7 +543,9 @@ class ChatbotConversation
 
         if ($result['source'] === 'gemini' && $state['active'] === 'product'
             && preg_match('/\b(?:stock|available|availability)\b/iu', $this->language->canonical($message)) === 1) {
-            $result['message'] .= ' '.app(ChatbotLocalizedResponse::class)->text('Live inventory information covers the Sagay branch only.', $state['language']);
+            $note = app(ChatbotLocalizedResponse::class)->text('Live inventory information covers the Sagay branch only.', $state['language']);
+            $result['message'] .= ' '.$note;
+            $result['presentation']['follow_up'] = trim(($result['presentation']['follow_up'] ?? '').' '.$note);
         }
 
         return [

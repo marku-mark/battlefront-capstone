@@ -38,6 +38,10 @@ export function safePresentation(value, nested = false) {
         intro: value.intro.slice(0, 12000),
         browse_label: text(value.browse_label) ? value.browse_label : '',
         clarification: value.clarification === true,
+        ...(typeof value.choice_context === 'string' && value.choice_context.length <= 16384
+            && Number.isSafeInteger(value.choice_expires_at)
+            ? { choice_context: value.choice_context, choice_expires_at: value.choice_expires_at }
+            : {}),
         products: (Array.isArray(value.products) ? value.products : [])
             .filter(
                 (product) =>
@@ -152,14 +156,19 @@ export function writeChatTranscript(storage, identity, snapshot, expiresAt) {
             return;
         }
         const messages = snapshot.messages.slice(-60).map(savedMessage);
-        const saved = JSON.stringify({
+        const payload = {
             ...snapshot,
             messages,
             draft: privateInput(snapshot.draft) ? '' : snapshot.draft,
             version: 1,
             identity,
             expiresAt,
-        });
+        };
+        let saved = JSON.stringify(payload);
+        while (saved.length > 200000 && messages.length > 2) {
+            messages.splice(0, messages[0].role === 'customer' && messages[1].role === 'assistant' ? 2 : 1);
+            saved = JSON.stringify(payload);
+        }
         if (saved.length > 200000) {
             clearChatTranscript(storage);
             return;

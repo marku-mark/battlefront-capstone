@@ -139,20 +139,50 @@ test('model led path preserves private order authorization', function () {
     ChatbotUnderstandingAgent::assertNeverPrompted();
 });
 
-test('generation and review receive the resolved retained budget after a filter refinement', function () {
+test('generation and review receive only real catalog filter changes', function (string $question, array $updates, array $changes, ?string $maximum, string $answer) {
     config(['ai_integration.enabled' => true, 'ai_integration.model_led' => true, 'ai_integration.gemini.max_calls' => 3,
         'ai_integration.gemini.tokens_per_minute' => 30000]);
-    $product = Product::factory()->available()->for(Category::factory()->state(['name' => 'RAM']))->create(['name' => 'Atlas RAM', 'price' => 1500, 'discount_price' => null]);
+    $product = Product::factory()->available()->for(Category::factory()->state(['name' => 'RAM']))->create(['name' => 'Atlas RAM', 'brand' => 'Beacon', 'price' => 1500, 'discount_price' => null]);
     ChatbotUnderstandingAgent::fake([understood(['operation' => 'refine', 'language' => 'en', 'category_key' => 'memory', 'search_query' => 'RAM',
-        'reference' => 'previous', 'price_scope' => 'previous', 'constraint_updates' => ['brand' => 'clear', 'budget' => 'retain']])])->preventStrayPrompts();
-    ChatbotEvidenceAgent::fake([['answer' => 'These RAM options are under PHP 3,000.', 'evidence_ids' => ['product:'.$product->id]]])->preventStrayPrompts();
+        'reference' => 'previous', 'price_scope' => 'previous', 'constraint_updates' => $updates])])->preventStrayPrompts();
+    ChatbotEvidenceAgent::fake([['answer' => $answer, 'evidence_ids' => ['product:'.$product->id]]])->preventStrayPrompts();
     ChatbotValidationAgent::fake([['verdict' => 'approve']])->preventStrayPrompts();
-    $reply = app(ModelLedChatbot::class)->respond('Any brand', ['model_constraints' => ['category_key' => 'memory', 'brand' => 'Beacon', 'excluded_brands' => [],
+    $reply = app(ModelLedChatbot::class)->respond($question, ['last_question' => 'Earlier message must stay local', 'model_constraints' => ['category_key' => 'memory', 'brand' => 'Beacon', 'excluded_brands' => [],
         'price' => ['maximum' => '3000.00', 'maximum_inclusive' => false]]], null);
     expect($reply['source'])->toBe('gemini');
-    expect($reply['state']['model_constraints']['price']['maximum'])->toBe('3000.00');
+    expect($reply['state']['model_constraints']['price']['maximum'])->toBe($maximum);
+    expect($reply['presentation']['intro'])->toBe($answer);
+    $conversation = '"conversation":'.json_encode(['turn' => 'refine', 'constraint_changes' => $changes], JSON_THROW_ON_ERROR);
+    $hasContext = fn ($prompt): bool => str_contains($prompt->prompt, $conversation) && ! str_contains($prompt->prompt, 'Earlier message must stay local');
+    ChatbotEvidenceAgent::assertPrompted($hasContext);
+    ChatbotValidationAgent::assertPrompted($hasContext);
+    ChatbotUnderstandingAgent::assertPromptedTimes(1);
+    ChatbotEvidenceAgent::assertPromptedTimes(1);
     ChatbotValidationAgent::assertPromptedTimes(1);
     Http::assertNothingSent();
+})->with([
+    'keep the budget' => ['Any brand', ['brand' => 'clear', 'budget' => 'retain'], ['brand' => 'cleared'], '3000.00', 'These RAM options are under PHP 3,000.'],
+    'clear the budget' => ['Any price', ['budget' => 'clear'], ['budget' => 'cleared'], null, 'These RAM options now include matches at any price.'],
+    'change the budget' => ['Under PHP 4000', ['budget' => 'set'], ['budget' => 'changed'], '4000.00', 'These RAM options match the updated budget.'],
+]);
+
+test('a model-led ordinal selection carries focused conversation context', function () {
+    config(['ai_integration.enabled' => true, 'ai_integration.model_led' => true, 'ai_integration.gemini.max_calls' => 3, 'scout.driver' => 'null']);
+    $category = Category::factory()->create(['name' => 'RAM']);
+    $first = Product::factory()->available()->for($category)->create(['name' => 'Atlas RAM']);
+    $second = Product::factory()->available()->for($category)->create(['name' => 'Beacon RAM', 'price' => 1500, 'discount_price' => null]);
+    ChatbotUnderstandingAgent::fake([understood(['intent' => 'facts', 'language' => 'en', 'search_query' => 'RAM',
+        'category_key' => 'memory', 'reference' => 'previous', 'position' => 2, 'attributes' => ['price']])])->preventStrayPrompts();
+    ChatbotEvidenceAgent::fake([['answer' => 'The second option is PHP 1,500.', 'evidence_ids' => ['product:'.$second->id]]])->preventStrayPrompts();
+    ChatbotValidationAgent::fake([['verdict' => 'approve']])->preventStrayPrompts();
+
+    $reply = app(ModelLedChatbot::class)->respond('How much is the second one?', [
+        'active' => 'product', 'references' => ['product' => [$first->id, $second->id]],
+    ], null);
+
+    expect($reply['source'])->toBe('gemini');
+    expect(array_column($reply['presentation']['products'], 'id'))->toBe([$second->id]);
+    ChatbotEvidenceAgent::assertPrompted(fn ($prompt): bool => str_contains($prompt->prompt, '"conversation":{"turn":"select","constraint_changes":[]}'));
 });
 
 test('review rejection returns current catalog facts without a repair call', function () {
@@ -181,20 +211,23 @@ test('missing provider capacity does not start a free form draft', function () {
     ChatbotValidationAgent::assertNeverPrompted();
 });
 
-test('model led answers retain the selected regional language', function (string $message, string $language, string $answer) {
+test('model led answers retain the selected regional language', function (string $message, string $language, string $answer, ?string $modelLanguage = null) {
     config(['ai_integration.enabled' => true, 'ai_integration.model_led' => true, 'ai_integration.gemini.max_calls' => 3,
         'ai_integration.gemini.tokens_per_minute' => 30000, 'scout.driver' => 'null']);
     $product = Product::factory()->available()->for(Category::factory()->state(['name' => 'Processor']))->create(['name' => 'Atlas CPU']);
-    ChatbotUnderstandingAgent::fake([understood(['language' => $language, 'category_key' => 'processor', 'search_query' => 'CPU'])])->preventStrayPrompts();
+    ChatbotUnderstandingAgent::fake([understood(['language' => $modelLanguage ?? $language, 'category_key' => 'processor', 'search_query' => 'CPU'])])->preventStrayPrompts();
     ChatbotEvidenceAgent::fake([['answer' => $answer, 'evidence_ids' => ['product:'.$product->id]]])->preventStrayPrompts();
     ChatbotValidationAgent::fake([['verdict' => 'approve']])->preventStrayPrompts();
     $response = $this->postJson('/chatbot', ['message' => $message])->assertOk()->assertJsonPath('language', $language)->assertJsonPath('source', 'gemini');
     expect($response->json('message'))->toStartWith($answer);
+    ChatbotEvidenceAgent::assertPrompted(fn ($prompt): bool => str_contains($prompt->prompt, '"conversation":{"turn":"new_search","constraint_changes":[]}')
+        && str_contains($prompt->prompt, '"language":"'.$language.'"'));
     ChatbotValidationAgent::assertPromptedTimes(1);
 })->with([
     ['Naa moy processor?', 'ceb', 'Aduna kamiy Atlas CPU sa Sagay.'],
     ['May ara kamo processor?', 'hil', 'May ara kami Atlas CPU sa Sagay.'],
     ['Do you have processors?', 'en', 'Atlas CPU is available at Sagay.'],
+    ['May available bang processor? Sagot sa Tagalog.', 'tl', 'Mayroon kaming Atlas CPU sa Sagay.', 'en'],
 ]);
 
 test('barebones evidence cannot support a complete ready to use PC claim', function () {

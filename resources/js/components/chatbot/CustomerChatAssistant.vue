@@ -21,7 +21,7 @@ import {
     safePresentation,
 } from './chatContextStorage';
 
-const inquiry = useHttp({ message: '', context_token: null });
+const inquiry = useHttp({ message: '', context_token: null, choice_token: null });
 const page = usePage();
 const messages = ref([]);
 const isOpen = ref(false);
@@ -166,6 +166,7 @@ function startNewChat() {
     messages.value = [];
     inquiry.message = '';
     inquiry.context_token = null;
+    inquiry.choice_token = null;
     inquiry.clearErrors();
     inputError.value = '';
     requestError.value = '';
@@ -245,12 +246,13 @@ async function chooseQuickQuestion(item) {
     await submitMessage(item.question);
 }
 
-function messageParagraphs(message) {
+function messageParagraphs(message, sectionOnly = false) {
     const products = message.presentation?.products ?? [];
     const actions = (message.presentation?.actions ?? []).filter((action) =>
         action.kind !== 'product' || !products.some((product) => product.id === action.id));
-    const paragraphs = (message.presentation?.intro || (products.length ? '' : message.content) || '')
+    const paragraphs = (message.presentation?.intro || (sectionOnly || products.length ? '' : message.content) || '')
         .split(/\n\s*\n/)
+        .filter((text) => text.trim())
         .reduce((groups, text) => {
             const previous = groups.at(-1);
             const belongsToProduct = previous && actions.some((action) =>
@@ -276,7 +278,21 @@ function messageParagraphs(message) {
 function remainingActions(message) {
     const placed = messageParagraphs(message).flatMap((paragraph) => paragraph.actions);
     return (message.presentation?.actions ?? []).filter((action) => !placed.includes(action)
+        && !(action.kind === 'catalog' && message.presentation.query && action.query === message.presentation.query)
         && !(action.kind === 'product' && message.presentation?.products?.some((product) => product.id === action.id)));
+}
+
+function choiceAvailable(section) {
+    return Boolean(section?.choice_context && section.choice_expires_at * 1000 > Date.now());
+}
+
+function submitChoice(section, choice) {
+    if (!choiceAvailable(section)) {
+        requestError.value = 'This follow-up is no longer available. Please ask your question again.';
+        return;
+    }
+
+    return submitMessage(choice.question, false, section.choice_context);
 }
 
 function actionUrl(action) {
@@ -304,7 +320,7 @@ function actionUrl(action) {
     }
 }
 
-async function submitMessage(quickQuestion = null, freshContext = true) {
+async function submitMessage(quickQuestion = null, freshContext = true, choiceContext = null) {
     if (inquiry.processing || pendingMessage.value) {
         return;
     }
@@ -327,6 +343,7 @@ async function submitMessage(quickQuestion = null, freshContext = true) {
         return;
     }
 
+    inquiry.choice_token = choiceContext;
     pendingMessage.value = message;
     readerScrolledBack = false;
     const submittedVersion = conversationVersion;
@@ -348,6 +365,11 @@ async function submitMessage(quickQuestion = null, freshContext = true) {
 
     try {
         const response = await inquiry.post(ChatbotController.store.url(), {
+            onError: (errors) => {
+                if (submittedVersion === conversationVersion && errors.choice_token) {
+                    requestError.value = errors.choice_token;
+                }
+            },
             onHttpException: (httpResponse) => {
                 if (
                     submittedVersion === conversationVersion &&
@@ -387,6 +409,7 @@ async function submitMessage(quickQuestion = null, freshContext = true) {
     } finally {
         clearTimeout(requestTimer);
         if (submittedVersion === conversationVersion) {
+            inquiry.choice_token = null;
             if (quickQuestion !== null) {
                 inquiry.message = draft;
                 if (!receivedReply) inquiry.context_token = previousToken;
@@ -530,10 +553,10 @@ async function submitMessage(quickQuestion = null, freshContext = true) {
                                 <div
                                     class="mt-1 space-y-3 text-sm leading-6 [overflow-wrap:anywhere]"
                                 >
-                                    <template v-for="(section, sectionIndex) in message.presentation?.sections ?? [message.presentation]" :key="sectionIndex">
+                                    <template v-for="(section, sectionIndex) in message.presentation?.sections ? [...message.presentation.sections, message.presentation] : [message.presentation]" :key="sectionIndex">
                                         <p v-if="section?.heading" class="font-semibold">{{ section.heading }}</p>
                                     <div
-                                        v-for="(entry, index) in messageParagraphs({ ...message, presentation: section })"
+                                        v-for="(entry, index) in messageParagraphs({ ...message, presentation: section }, Boolean(message.presentation?.sections))"
                                         :key="index"
                                     >
                                         <ul
@@ -612,6 +635,21 @@ async function submitMessage(quickQuestion = null, freshContext = true) {
                                             </p>
                                         </div>
                                     </template>
+                                        <template v-if="section?.choices?.length">
+                                            <Button
+                                                v-for="choice in section.choices"
+                                                :key="choice.question"
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                class="h-auto text-left whitespace-normal"
+                                                :disabled="inquiry.processing || !choiceAvailable(section)"
+                                                @click="submitChoice(section, choice)"
+                                            >{{ choice.label }}</Button>
+                                            <p v-if="!choiceAvailable(section)" class="text-muted-foreground">
+                                                These follow-ups are unavailable. Please ask your question again.
+                                            </p>
+                                        </template>
                                     </template>
                                     <template v-if="message.presentation">
                                         <p>
@@ -643,23 +681,6 @@ async function submitMessage(quickQuestion = null, freshContext = true) {
                                                     class="text-primary-ink focus-visible:ring-ring block underline focus-visible:ring-2"
                                                 >{{ action.label }}</Link>
                                         </template>
-                                        <Button
-                                            v-for="(choice, index) in message
-                                                .presentation.choices ?? []"
-                                            :key="`choice-${index}`"
-                                            type="button"
-                                            variant="outline"
-                                            size="sm"
-                                            class="h-auto text-left whitespace-normal"
-                                            :disabled="inquiry.processing"
-                                            @click="
-                                                submitMessage(
-                                                    choice.question,
-                                                    false,
-                                                )
-                                            "
-                                            >{{ choice.label }}</Button
-                                        >
                                     </template>
                                 </div>
                             </article>

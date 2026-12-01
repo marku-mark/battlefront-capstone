@@ -1,7 +1,8 @@
 [
     {
         "messages":  [
-                         "Recommend a motherboard under PHP 5000. Reply in English."
+                         "Recommend a motherboard under PHP 5000. Reply in English.",
+                         "Any price."
                      ],
         "language":  "en",
         "id":  "en-catalog",
@@ -10,6 +11,11 @@
                                    "reply_path":  "generated",
                                    "language":  "en",
                                    "turn":  1
+                               },
+                               {
+                                   "reply_path":  "generated",
+                                   "language":  "en",
+                                   "turn":  2
                                }
                            ]
     },
@@ -29,7 +35,8 @@
     },
     {
         "messages":  [
-                         "Magrekomenda ng motherboard na hanggang PHP 5000. Sagot sa Tagalog."
+                         "Magrekomenda ng motherboard na hanggang PHP 5000. Sagot sa Tagalog.",
+                         "Kahit anong presyo."
                      ],
         "language":  "tl",
         "id":  "tl-catalog",
@@ -38,6 +45,11 @@
                                    "reply_path":  "generated",
                                    "language":  "tl",
                                    "turn":  1
+                               },
+                               {
+                                   "reply_path":  "generated",
+                                   "language":  "tl",
+                                   "turn":  2
                                }
                            ]
     },
@@ -57,7 +69,8 @@
     },
     {
         "messages":  [
-                         "Unsay marekomendar nimo nga motherboard hangtod PHP 5000? Tubag sa Cebuano."
+                         "Unsay marekomendar nimo nga motherboard hangtod PHP 5000? Tubag sa Cebuano.",
+                         "Bisan unsang presyo."
                      ],
         "language":  "ceb",
         "id":  "ceb-catalog",
@@ -66,6 +79,11 @@
                                    "reply_path":  "generated",
                                    "language":  "ceb",
                                    "turn":  1
+                               },
+                               {
+                                   "reply_path":  "generated",
+                                   "language":  "ceb",
+                                   "turn":  2
                                }
                            ]
     },
@@ -85,7 +103,8 @@
     },
     {
         "messages":  [
-                         "Ano nga motherboard ang imo marekomendar hasta PHP 5000? Sabat sa Hiligaynon."
+                         "Ano nga motherboard ang imo marekomendar hasta PHP 5000? Sabat sa Hiligaynon.",
+                         "Bisan ano nga presyo."
                      ],
         "language":  "hil",
         "id":  "hil-catalog",
@@ -94,6 +113,11 @@
                                    "reply_path":  "generated",
                                    "language":  "hil",
                                    "turn":  1
+                               },
+                               {
+                                   "reply_path":  "generated",
+                                   "language":  "hil",
+                                   "turn":  2
                                }
                            ]
     },

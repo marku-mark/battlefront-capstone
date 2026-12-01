@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Services\Chatbot\ChatbotConversationToken;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
 
@@ -25,6 +26,7 @@ class StoreChatbotMessageRequest extends FormRequest
         return [
             'message' => ['required', 'string', 'max:1000'],
             'context_token' => ['nullable', 'string', 'max:16384'],
+            'choice_token' => ['nullable', 'string', 'max:'.ChatbotConversationToken::MAX_LENGTH],
         ];
     }
 }

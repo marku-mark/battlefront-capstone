@@ -13,7 +13,7 @@ class ChatbotMultipartAnswerAgent extends ChatbotEvidenceAgent
         return parent::instructions()."\n\n".<<<'INSTRUCTIONS'
             MULTIPART OUTPUT
             Return answers for EVERY intent.parts entry, in the same order, with part_id, answer and evidence_ids. Do not omit a part or add section numbering; the application formats sections.
-            Begin each catalog part with a concise natural opening in the requested language. Explain the requested focus and limitations; the application appends authoritative labeled product cards, so do not repeat the whole product list.
+            Answer each part directly in the requested language, using that part's conversation context. Acknowledge a changed filter only in the affected part. Skip a shared preamble and repetitive openings. The application appends authoritative labeled product cards.
             Evidence keys begin with that part ID and a colon. Use ONLY that part's evidence, constraints, price scope and compatibility verdict. Never borrow facts across parts. Preserve unknowns and warnings in each affected part.
             INSTRUCTIONS;
     }

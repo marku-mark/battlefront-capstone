@@ -235,6 +235,11 @@ class ModelLedChatbot
                         }
                         $context['interpreted_intent']['required_product_ids'] = in_array($intent['intent'], ['comparison', 'compatibility'], true)
                             ? array_column($context['products'] ?? [], 'id') : [];
+                        if ($category === ChatbotQueryCategory::Product) {
+                            $context['interpreted_intent']['conversation'] = app(ChatbotIntentState::class)->replyContext(
+                                $intent, $state['model_constraints'] ?? [], $context['selection_constraints'] ?? [],
+                            );
+                        }
                         $draft = $this->ai->grounded($message, $context, $language, scopeChecked: true);
                         if ($draft['successful']) {
                             $text = $draft['text'];

@@ -13,11 +13,7 @@ class ChatbotIntentState
      * @return array<string, mixed> */
     public function apply(array $intent, array $previous): array
     {
-        $operation = $intent['operation'] ?? match (true) {
-            $intent['reference'] !== 'previous' => 'new_search',
-            ($intent['price_scope'] ?? null) === 'previous', ($intent['position'] ?? 0) > 0 => 'select',
-            default => 'refine',
-        };
+        $operation = $this->operation($intent);
         $intent['operation'] = $operation;
         if (in_array($operation, ['refine', 'select'], true)) {
             $intent['reference'] = 'previous';
@@ -60,6 +56,64 @@ class ChatbotIntentState
         }
 
         return $intent;
+    }
+
+    /**
+     * @param  array<string, mixed>  $intent
+     * @param  array<string, mixed>  $previous
+     * @param  array<string, mixed>  $resolved
+     * @return array{turn: string, constraint_changes: array<string, string>}
+     */
+    public function replyContext(array $intent, array $previous, array $resolved): array
+    {
+        $operation = $resolved['operation'] ?? $this->operation($intent);
+        $changes = [];
+        if ($operation === 'refine' && $previous !== [] && $resolved !== []) {
+            foreach (self::FIELDS as $field) {
+                $before = $this->replyConstraint($field, $previous);
+                $after = $this->replyConstraint($field, $resolved);
+                if ($before !== $after) {
+                    $changes[$field] = $after === null ? 'cleared' : 'changed';
+                }
+            }
+        }
+
+        return ['turn' => in_array($operation, self::OPERATIONS, true) ? $operation : 'new_search', 'constraint_changes' => $changes];
+    }
+
+    /** @param array<string, mixed> $intent */
+    private function operation(array $intent): string
+    {
+        return $intent['operation'] ?? match (true) {
+            ($intent['reference'] ?? null) !== 'previous' => 'new_search',
+            ($intent['price_scope'] ?? null) === 'previous', ($intent['position'] ?? 0) > 0 => 'select',
+            default => 'refine',
+        };
+    }
+
+    /** @param array<string, mixed> $constraints */
+    private function replyConstraint(string $field, array $constraints): array|string|null
+    {
+        if ($field === 'budget') {
+            $bounds = [];
+            foreach (['minimum', 'maximum'] as $bound) {
+                if (isset($constraints['price'][$bound])) {
+                    $bounds[$bound] = [number_format((float) $constraints['price'][$bound], 2, '.', ''), $constraints['price'][$bound.'_inclusive'] ?? true];
+                }
+            }
+
+            return $bounds === [] ? null : $bounds;
+        }
+        if ($field === 'excluded_brands') {
+            $brands = array_map(mb_strtolower(...), $constraints[$field] ?? []);
+            sort($brands, SORT_STRING);
+
+            return $brands === [] ? null : $brands;
+        }
+
+        $value = mb_strtolower(trim($constraints[$field] ?? ''));
+
+        return $value === '' || ($field === 'availability' && $value === 'any') ? null : $value;
     }
 
     /** @param array<string, mixed> $intent */
