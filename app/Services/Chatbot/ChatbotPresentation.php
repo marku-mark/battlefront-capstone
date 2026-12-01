@@ -267,7 +267,7 @@ class ChatbotPresentation
             $products = collect($presentation['products'])->unique('id')->values()->all();
             $intro = $this->withoutProductFields($presentation['intro'], $products, $language);
             $intro = preg_replace('/(?:^|\R)\s*(?:[-*•]|\d+[.)])\s*$/u', '', $intro) ?? $intro;
-            $presentation['intro'] = trim($intro) ?: $this->catalogOpening($language);
+            $presentation['intro'] = $this->uniqueParagraphs($intro) ?: $this->catalogOpening($language);
             $presentation['products'] = $products;
         }
 
@@ -280,9 +280,36 @@ class ChatbotPresentation
             $presentation['sections'] = array_map(fn (array $section): array => $this->finalize($section, $language), $presentation['sections']);
         }
 
+        $sections = $presentation['sections'] ?? [$presentation];
+        if (($presentation['follow_up'] ?? '') !== '' && array_any($sections, fn (array $section): bool => ($section['products'] ?? []) !== [])) {
+            $intros = [$presentation['intro'] ?? '', ...array_column($presentation['sections'] ?? [], 'intro')];
+            $presentation['follow_up'] = $this->uniqueParagraphs($presentation['follow_up'], implode("\n\n", $intros));
+        }
+
         $presentation['choices'] = collect($presentation['choices'] ?? [])->unique('question')->values()->all();
 
         return $presentation;
+    }
+
+    private function uniqueParagraphs(string $text, string $alreadyShown = ''): string
+    {
+        $normalize = static function (string $paragraph): string {
+            $plain = str_replace('**', '', $paragraph);
+            $plain = preg_replace('/^\h*(?:[-*•]|\d+[.)])\h+/mu', '', $plain) ?? $plain;
+
+            return Str::lower(Str::squish($plain));
+        };
+        $seen = array_fill_keys(array_map($normalize, preg_split('/\R\h*\R/u', $alreadyShown) ?: []), true);
+        $unique = [];
+        foreach (preg_split('/\R\h*\R/u', trim($text)) ?: [] as $paragraph) {
+            $key = $normalize($paragraph);
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $unique[] = $paragraph;
+            }
+        }
+
+        return implode("\n\n", $unique);
     }
 
     /** @param list<string> $names */

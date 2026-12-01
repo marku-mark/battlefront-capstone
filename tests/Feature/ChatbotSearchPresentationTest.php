@@ -572,6 +572,33 @@ test('catalog fallback keeps a qualification and renders the same facts in API t
     expect($text)->toBe("Memory:\n\nAtlas RAM requires a DDR4 motherboard.\n\nYour filters: Sagay\n\nProduct name: Atlas RAM\nPrice: Price unavailable\nAvailability: Stock is unconfirmed\nLink: View Product /products/7\n{$notice}\n\nStorage:\n\nNo matching SSDs.\n\nWould you like to adjust your budget?");
 });
 
+test('final product replies render repeated explanations and follow-up prompts only once', function () {
+    $formatter = app(ChatbotPresentation::class);
+    $explanation = 'Atlas RAM requires a DDR4 motherboard.';
+    $prompt = 'Would you like to adjust your budget?';
+    $next = 'Would you like to compare another product?';
+    $presentation = $formatter->build([
+        'category' => ChatbotQueryCategory::Product,
+        'message' => "{$explanation}\n\n{$explanation}\n\n{$prompt}",
+        'source' => 'gemini',
+    ], ['products' => [[
+        'id' => 7, 'name' => 'Atlas RAM', 'price' => '900.00',
+    ]]], 'RAM details', null, 'en');
+
+    $section = [...$presentation, 'heading' => 'Memory'];
+    $reply = $formatter->finalize([
+        'sections' => [$section, ['heading' => 'Storage', 'intro' => 'No matching SSDs.']],
+        'follow_up' => "{$prompt}\n\n{$next}\n\n{$next}",
+    ], 'en');
+
+    expect($reply['sections'][0]['intro'])->toBe("{$explanation}\n\n{$prompt}")
+        ->and($reply['follow_up'])->toBe($next);
+    $text = $formatter->plainText($reply, '');
+    expect(substr_count($text, $explanation))->toBe(1)
+        ->and(substr_count($text, $prompt))->toBe(1)
+        ->and(substr_count($text, $next))->toBe(1);
+});
+
 test('plain factual model listings do not repeat cards while explanations remain', function (string $listing) {
     $presentation = app(ChatbotPresentation::class)->build([
         'category' => ChatbotQueryCategory::Product, 'source' => 'gemini',

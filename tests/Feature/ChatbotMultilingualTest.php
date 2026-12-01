@@ -303,7 +303,8 @@ test('shared regional expressions do not falsely identify a language', function 
 
 test('localized independent topics clarify without Gemini', function () {
     $result = app(ChatbotConversation::class)->respond('Pila ang Logitech mouse kag diin kamo dampi?', null, null, 'session');
-    expect($result['message'])->toContain('Which would you like to ask about first');
+    expect($result['message'])->toContain('Which would you like to ask about first')
+        ->and($result['presentation']['clarification'])->toBeTrue();
     ChatbotResponseAgent::assertNeverPrompted();
     ChatbotIntentAgent::assertNeverPrompted();
 });

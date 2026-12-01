@@ -75,7 +75,11 @@ class ChatbotConversation
             'message' => $response['message'],
             'category' => ChatbotQueryCategory::tryFrom($responseState['active'] ?? '') ?? ChatbotQueryCategory::Unsupported,
         ], [], $message, $customer, $response['language']);
-        foreach ($responseState['pending'] ?? [] as $topic => $question) {
+        $pending = $responseState['pending'] ?? [];
+        if ($pending !== []) {
+            $response['presentation']['clarification'] = true;
+        }
+        foreach ($pending as $topic => $question) {
             $response['presentation']['choices'][] = ['label' => str_replace(['faq:', '_'], ['', ' '], $topic), 'question' => $question];
         }
         if (isset($responseState['pending_section']) || isset($responseState['pending_compound'])) {
