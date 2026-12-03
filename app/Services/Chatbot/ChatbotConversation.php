@@ -270,6 +270,10 @@ class ChatbotConversation
         $modelLedActive = config('ai_integration.enabled') && (config('ai_integration.model_led') || config('ai_integration.full_catalog_pipeline'));
         $modelLed = app(ModelLedChatbot::class);
         $previous = $state['model_constraints'] ?? [];
+        if (! $privateSupport && ($state['active'] ?? null) === 'product' && empty($state['multipart_sections'])
+            && ($continuation = app(ChatbotShoppingDecision::class)->continuation($query, $previous)) !== null) {
+            return $this->respondToCatalog($message, $customer, $state, $subject, $continuation, $state['language']);
+        }
         if (! $privateSupport && ($state['active'] ?? null) === 'product'
             && empty($state['multipart_sections']) && empty($state['pending_catalog']) && empty($state['pending'])
             && empty($state['pending_clarification']) && empty($state['product_clarification'])
@@ -284,8 +288,12 @@ class ChatbotConversation
 
             return $this->respondToCatalog($message, $customer, $state, $subject, $intent, $state['language']);
         }
-        if (! $privateSupport && $shopping === null && ! config('ai_integration.enabled')
-            && ($intent = $branchAvailability->shoppingDialogueIntent($query)) !== null) {
+        if (! $privateSupport && $shopping === null && ! $modelLedActive && ! $this->categorizer->isBlocked($query)
+            && ($intent = $branchAvailability->shoppingDialogueIntent($query)) !== null
+            && (! config('ai_integration.enabled') || app(ChatbotShoppingDecision::class)->evaluate(
+                $this->language->canonical($query), $intent, app(ChatbotPriceIntent::class)->resolve($this->language->canonical($query), $intent),
+                $intent['search_query'], [], false,
+            )['missing'] !== [])) {
             unset($state['multipart_sections'], $state['pending_section'], $state['pending_compound']);
 
             return $this->respondToCatalog($message, $customer, $state, $subject, $intent, $state['language']);
@@ -331,13 +339,10 @@ class ChatbotConversation
         }
         if (preg_match('/^(?:(?:i need|i want|do you have|suggest|recommend|show me) (?:an? )?)?adapters?[.?!]*$/iu', trim($this->language->canonical($message)))) {
             unset($state['model_constraints'], $state['references']['product'], $state['pending_catalog'], $state['product_clarification']);
-            $state['active'] = 'product';
-            $reply = $this->fallback('What are you trying to connect with the adapter? Tell me the two devices or ports.', $state, $subject);
+            $intent = [...$branchAvailability->localIntent($query), 'intent' => 'recommendation',
+                'shopping_goal' => 'recommend', 'search_query' => 'adapter'];
 
-            return [...$reply, 'presentation' => app(ChatbotPresentation::class)->build(
-                [...$reply, 'category' => ChatbotQueryCategory::Product],
-                ['clarification' => $reply['message']], $message, $customer, $state['language'],
-            )];
+            return $this->respondToCatalog($message, $customer, $state, $subject, $intent, $state['language']);
         }
         if ($useModelForBudget || $modelLed->eligible($message, $state)) {
             $result = $modelLed->respond($message, $state, $customer, $languageHint);
@@ -697,13 +702,8 @@ class ChatbotConversation
             }
             $state['language'] = $state['language_preference'] ?? $language ?? $this->language->select($message, $state['language'] ?? null);
             $text = $this->fallbackRenderer->execute(ChatbotQueryCategory::Product, $message, $context) ?? 'Please provide a product name or model.';
-            $selection = $context['selection_constraints'] ?? [];
             if (isset($context['shopping_message'])) {
                 $text = $context['shopping_message'];
-            } elseif ($intent['intent'] === 'recommendation' && $context['products'] !== []
-                && ! isset($selection['price']['minimum']) && ! isset($selection['price']['maximum'])) {
-                $text = app(ChatbotReplyWording::class)->shoppingOpening($message, $selection, $state['language'])
-                    ?? 'Here are some available catalog options. What budget should I work with?';
             }
             $result = ['category' => ChatbotQueryCategory::Product, 'source' => 'fallback',
                 'message' => app(ChatbotLocalizedResponse::class)->text($text, $state['language'], array_column($context['products'], 'name'))];
@@ -748,6 +748,7 @@ class ChatbotConversation
         $branchAvailability = app(ChatbotBranchAvailability::class);
         $resumable = $state['resumable_topics'] ?? [];
         $unresolved = [];
+        $shoppingSections = [];
 
         foreach (array_slice($choices, 0, 2, preserve_keys: true) as $topic => $question) {
             $category = ChatbotQueryCategory::from(Str::before($topic, ':'));
@@ -762,10 +763,13 @@ class ChatbotConversation
                 preg_match_all('/\bbf[\s\W_]*0*(\d+)\b/iu', $question, $matches);
                 $orderReferences = array_unique($matches[1]);
             }
+            $shopping = $category === ChatbotQueryCategory::Product && ! $branchStock
+                ? $branchAvailability->shoppingDialogueIntent($question) : null;
             $context = match ($category) {
                 ChatbotQueryCategory::Product => $branchStock
                     ? $branchAvailability->localContext($question, localOnly: true)
-                    : $this->products->execute($question, localOnly: true),
+                    : ($shopping === null ? $this->products->execute($question, localOnly: true)
+                        : app(ChatbotCatalogSelection::class)->select($question, $shopping, localOnly: true)),
                 ChatbotQueryCategory::Store => app(ResolveStoreContext::class)->execute($question),
                 ChatbotQueryCategory::Faq => $rule === null
                     ? app(ResolveFaqContext::class)->execute($question, $language, allowSemantic: false)
@@ -811,6 +815,9 @@ class ChatbotConversation
             }
             $sections[] = $section;
             $messages[] = $heading."\n".$text;
+            if ($shopping !== null && ($context['shopping_outcome'] ?? '') === 'clarify') {
+                $shoppingSections[] = ['intent' => $shopping, 'constraints' => $context['selection_constraints'], 'product_ids' => []];
+            }
             $snapshot = match (true) {
                 $category === ChatbotQueryCategory::Product && ($context['products'] ?? []) !== [] => [
                     'references' => ['product' => array_slice(array_column($context['products'], 'id'), 0, 6)],
@@ -837,6 +844,9 @@ class ChatbotConversation
         unset($state['active'], $state['pending'], $state['references'], $state['catalog_constraints'], $state['model_constraints'],
             $state['component_references'], $state['multipart_sections'], $state['pending_catalog'], $state['pending_compound'],
             $state['pending_section'], $state['pending_clarification'], $state['product_clarification']);
+        if ($shoppingSections !== []) {
+            $state['multipart_sections'] = $shoppingSections;
+        }
         $state['resumable_topics'] = array_slice($resumable, -2, preserve_keys: true);
         if ($unresolved === []) {
             unset($state['unresolved_topics']);

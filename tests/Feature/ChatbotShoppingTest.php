@@ -32,10 +32,15 @@ test('computer RAM follow ups resolve to memory stock in Hiligaynon', function (
     }
 })->with([false, true]);
 
-test('broad suggestions return eligible catalog products', function (string $category, string $query, string $name) {
+test('broad suggestions clarify and explicit browsing returns eligible catalog products', function (string $category, string $query, string $name) {
     $product = Product::factory()->available()->for(Category::factory()->state(['name' => $category]))->create(['name' => $name]);
-    $reply = app(ChatbotConversation::class)->respond('Suggest a '.$query, null, null, 'shopping');
+    $chat = app(ChatbotConversation::class);
+    $question = $chat->respond('Suggest a '.$query, null, null, 'shopping');
+    expect($question['presentation']['clarification'])->toBeTrue()
+        ->and($question['presentation']['products'])->toBe([])
+        ->and($question['presentation']['actions'])->toBe([]);
 
+    $reply = $chat->respond('Just show me options', null, $question['context_token'], 'shopping');
     expect(array_column($reply['presentation']['products'], 'name'))->toContain($product->name);
     if ($category === 'Service') {
         expect($reply['presentation']['products'][0]['stock'])->toBe('Available at Sagay');
@@ -129,15 +134,16 @@ test('shopping refinements preserve the family and clarify a comparison anchor',
         ->and($remote['presentation']['products'])->toBe([]);
 });
 
-test('product discovery keeps localized suggestions and asks what an adapter must connect', function (string $question, string $language) {
-    $product = Product::factory()->available()->for(Category::factory()->state(['name' => 'Peripherals']))
+test('product discovery clarifies open suggestions and asks what an adapter must connect', function (string $question, string $language) {
+    Product::factory()->available()->for(Category::factory()->state(['name' => 'Peripherals']))
         ->create(['name' => 'Logitech Keyboard']);
     $chat = app(ChatbotConversation::class);
     $reply = $chat->respond($question, null, null, 'shopping');
     $adapter = $chat->respond('I need an adapter', null, $reply['context_token'], 'shopping');
 
     expect($reply['language'])->toBe($language)
-        ->and(array_column($reply['presentation']['products'], 'name'))->toBe([$product->name])
+        ->and($reply['presentation']['clarification'])->toBeTrue()
+        ->and($reply['presentation']['products'])->toBe([])
         ->and($adapter['presentation']['clarification'])->toBeTrue()
         ->and($adapter['message'])->toContain('trying to connect');
 })->with([

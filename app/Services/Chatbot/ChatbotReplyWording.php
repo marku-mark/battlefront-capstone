@@ -39,7 +39,7 @@ class ChatbotReplyWording
         return preg_replace('/^\s*'.self::GREETING.'\s*[,!.]\s+(?=\S)/iu', '', $question) ?? $question;
     }
 
-    /** @return array{query: string, category: string, use_case: string}|null */
+    /** @return array{query: string, category: string, use_case: string, host: string}|null */
     public function shoppingRequest(string $question): ?array
     {
         $query = app(ChatbotLanguage::class)->canonical($this->withoutGreeting($question));
@@ -47,12 +47,20 @@ class ChatbotReplyWording
             return null;
         }
         $query = app(ChatbotPriceIntent::class)->resolve($match[1])['query'];
+        $query = preg_replace('/\s+for me[.!?]*$/iu', '', $query) ?? $query;
         $use = '';
-        $query = preg_replace_callback('/\s+for\s+('.self::USE_CASE.')\s*[.!?]*$/iu', function (array $match) use (&$use): string {
-            $use = mb_strtolower($match[1]);
-
-            return '';
-        }, $query) ?? $query;
+        $host = '';
+        if (preg_match('/^(.+?)\s+for\s+([\p{L}\p{N}][\p{L}\p{N} .,\/-]{1,90})[.!?]*$/iu', $query, $parts)
+            && ($scope = app(CatalogSearchIntent::class)->resolveStandalone(trim($parts[1]))) !== null) {
+            $detail = trim($parts[2], ' .?!');
+            $dependentProduct = $scope['category'] === 'RAM' || preg_match('/\b(?:adapter|cartridge|toner|charger|ink refill)\b/iu', $parts[1]);
+            if ($dependentProduct) {
+                $host = preg_replace('/^(?:my|the|an?)\s+/iu', '', $detail) ?? $detail;
+            } elseif (! preg_match('/^(?:me|someone|us|my (?:son|daughter|friend)|a gift)$/iu', $detail)) {
+                $use = $detail;
+            }
+            $query = $parts[1];
+        }
         $query = trim($query, ' .?!,');
         $category = app(CatalogSearchIntent::class)->resolveStandalone($query)['category'] ?? null;
         if ($category === null) {
@@ -64,7 +72,7 @@ class ChatbotReplyWording
             default => ChatbotProductRanking::FAMILIES[$category] ?? 'other',
         };
 
-        return ['query' => $query, 'category' => $family, 'use_case' => $use];
+        return ['query' => $query, 'category' => $family, 'use_case' => $use, 'host' => $host];
     }
 
     /** @param array<string, mixed> $constraints
@@ -101,38 +109,6 @@ class ChatbotReplyWording
         }
 
         return $question === '' && $use === '' ? null : ['budget' => $question, 'use_case' => $use, 'updates' => []];
-    }
-
-    /** @param array<string, mixed> $constraints */
-    public function shoppingOpening(string $question, array $constraints, string $language): ?string
-    {
-        $request = $this->shoppingRequest($question);
-        $refinement = $this->refinement($question, $constraints);
-        if ($request === null && ($refinement === null || $refinement['updates'] !== [])) {
-            return null;
-        }
-        if (! in_array($constraints['intent'] ?? 'discovery', ['discovery', 'recommendation'], true)) {
-            return null;
-        }
-        $family = $constraints['category_key'] ?? $request['category'] ?? 'other';
-        $use = ($constraints['use_case'] ?? '') ?: ($request['use_case'] ?? '');
-        $needsUse = $use === '' && in_array($family, ['laptop', 'desktop', 'computer'], true);
-        $price = app(ChatbotPriceIntent::class)->resolve(app(ChatbotLanguage::class)->canonical($question));
-        $needsBudget = ! isset($constraints['price']['minimum']) && ! isset($constraints['price']['maximum'])
-            && ! $price['has_minimum'] && ! $price['has_maximum'];
-        if (! $needsUse && ! $needsBudget) {
-            return null;
-        }
-        $prompt = match ($language) {
-            'tl' => $needsBudget && $needsUse ? 'Magkano po ang budget ninyo at saan ninyo ito pangunahing gagamitin?' : ($needsBudget ? 'Magkano po ang budget ninyo?' : 'Saan ninyo ito pangunahing gagamitin?'),
-            'ceb' => $needsBudget && $needsUse ? 'Pila imong budget ug unsa nimo kini kasagarang gamiton?' : ($needsBudget ? 'Pila imong budget?' : 'Unsa nimo kini kasagarang gamiton?'),
-            'hil' => $needsBudget && $needsUse ? 'Pila ang budget mo, kag sa diin mo ini masami gamiton?' : ($needsBudget ? 'Pila ang budget mo?' : 'Sa diin mo ini masami gamiton?'),
-            default => $needsBudget && $needsUse ? 'What’s your budget, and what will you mainly use it for?' : ($needsBudget ? 'What’s your budget?' : 'What will you mainly use it for?'),
-        };
-
-        return $language === 'en' && $family === 'laptop' && $needsBudget && $needsUse
-            ? 'Sure, I can help you find a laptop. '.$prompt
-            : $prompt;
     }
 
     public function suitabilityNotice(string $language): string

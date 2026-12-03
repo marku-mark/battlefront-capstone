@@ -31,15 +31,15 @@ test('shopping replies narrow a search across a greeting budget use and correcti
     ])->assertOk();
     $first = $send('hey brother, can you find me a laptop?')
         ->assertJsonPath($key.'presentation.intro', 'Sure, I can help you find a laptop. What’s your budget, and what will you mainly use it for?')
-        ->assertJsonCount(6, $key.'presentation.products');
+        ->assertJsonCount(0, $key.'presentation.products');
     foreach ($models as $name) {
-        expect(substr_count($first->json($key.'message'), $name))->toBe(1);
+        expect($first->json($key.'message'))->not->toContain($name);
     }
     $thanks = $send('Thank you!', $first->json($key.'context_token'))
         ->assertJsonPath($key.'message', "You're welcome.");
     $budget = $send('30k', $thanks->json($key.'context_token'))
         ->assertJsonPath($key.'presentation.intro', 'What will you mainly use it for?')
-        ->assertJsonCount(3, $key.'presentation.products');
+        ->assertJsonCount(0, $key.'presentation.products');
     $use = $send('for school', $budget->json($key.'context_token'))
         ->assertJsonCount(3, $key.'presentation.products');
     expect($use->json($key.'presentation.intro'))->toContain('intended use')->not->toContain('?');
@@ -88,19 +88,19 @@ test('a novel catalog question can receive fresh reviewed wording or a factual f
 })->with(['approve', 'reject']);
 
 test('shopping follow-ups use the selected language and narrow a non-laptop category', function (string $language, string $question, string $opening) {
-    config(['ai_integration.enabled' => false, 'scout.driver' => 'null']);
-    $router = Product::factory()->for(Category::factory()->create(['name' => 'Networking']))->available()->create([
+    config(['ai_integration.enabled' => false, 'ai_integration.localization_enabled' => true, 'scout.driver' => 'null']);
+    Product::factory()->for(Category::factory()->create(['name' => 'Networking']))->available()->create([
         'name' => 'Atlas Wi-Fi Router', 'price' => 1200, 'discount_price' => null,
     ]);
 
     $reply = $this->postJson('/api/v1/chatbot', ['message' => $question])->assertOk()
         ->assertJsonPath('data.language', $language)
-        ->assertJsonPath('data.presentation.products.0.id', $router->id);
+        ->assertJsonCount(0, 'data.presentation.products');
     expect($reply->json('data.message'))->toContain($opening);
 })->with([
-    'Tagalog' => ['tl', 'Naghahanap ako ng router. Reply in Tagalog.', 'Magkano po ang budget ninyo?'],
-    'Cebuano' => ['ceb', 'Nangita ko og router. Reply in Cebuano.', 'Pila imong budget?'],
-    'Hiligaynon' => ['hil', 'Nagapangita ako sang router. Reply in Hiligaynon.', 'Pila ang budget mo?'],
+    'Tagalog' => ['tl', 'Naghahanap ako ng router. Reply in Tagalog.', 'Saan ninyo ito pangunahing gagamitin?'],
+    'Cebuano' => ['ceb', 'Nangita ko og router. Reply in Cebuano.', 'Unsa nimo kini kasagarang gamiton?'],
+    'Hiligaynon' => ['hil', 'Nagapangita ako sang router. Reply in Hiligaynon.', 'Sa diin mo ini masami gamiton?'],
 ]);
 
 test('an empty search offers a verified next move and a new topic clears the shopping context', function () {
@@ -111,7 +111,7 @@ test('an empty search offers a verified next move and a new topic clears the sho
     $send = fn (string $question, ?string $token = null) => $this->postJson('/api/v1/chatbot', [
         'message' => $question, 'context_token' => $token,
     ])->assertOk();
-    $first = $send('Help me find RAM under PHP 500');
+    $first = $send('Show me RAM under PHP 500');
     expect($first->json('data.message'))->toContain('Try “any price”')->not->toContain('Atlas DDR4 RAM');
     $relaxed = $send('any price', $first->json('data.context_token'))
         ->assertJsonPath('data.presentation.products.0.name', 'Atlas DDR4 RAM');
@@ -124,7 +124,7 @@ test('an empty search offers a verified next move and a new topic clears the sho
 test('an understanding failure still starts a live catalog search and accepts a budget answer', function () {
     config(['ai_integration.enabled' => true, 'ai_integration.model_led' => true, 'ai_integration.full_catalog_pipeline' => false,
         'ai_integration.gemini.max_calls' => 3, 'ai_integration.gemini.tokens_per_minute' => 30000, 'scout.driver' => 'null']);
-    $laptop = Product::factory()->for(Category::factory()->create(['name' => 'Laptops & Desktops']))->available()->create([
+    Product::factory()->for(Category::factory()->create(['name' => 'Laptops & Desktops']))->available()->create([
         'name' => 'LAPTOP Atlas Study', 'price' => 18000, 'discount_price' => null,
     ]);
     ChatbotUnderstandingAgent::fake(fn () => throw new AiException)->preventStrayPrompts();
@@ -132,11 +132,11 @@ test('an understanding failure still starts a live catalog search and accepts a 
 
     $reply = $this->postJson('/api/v1/chatbot', ['message' => 'Can you help me find a laptop?'])->assertOk()
         ->assertJsonPath('data.source', 'fallback')
-        ->assertJsonPath('data.presentation.products.0.id', $laptop->id);
+        ->assertJsonCount(0, 'data.presentation.products');
     expect($reply->json('data.message'))->toContain('What’s your budget');
     $this->postJson('/api/v1/chatbot', ['message' => '20k', 'context_token' => $reply->json('data.context_token')])->assertOk()
         ->assertJsonPath('data.presentation.intro', 'What will you mainly use it for?')
-        ->assertJsonPath('data.presentation.products.0.id', $laptop->id);
+        ->assertJsonCount(0, 'data.presentation.products');
     ChatbotUnderstandingAgent::assertPromptedTimes(1);
     ChatbotEvidenceAgent::assertNeverPrompted();
 });

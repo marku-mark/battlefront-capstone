@@ -49,10 +49,17 @@ class PublicChatbotQuery
             'intent' => array_diff(ChatbotUnderstandingAgent::INTENTS, ['private']),
             'product_role' => ['main', 'accessory', 'any'],
             'availability' => ['any', 'in_stock'],
+            'shopping_goal' => ChatbotShoppingDecision::GOALS,
         ] as $field => $allowed) {
             if (in_array($constraints[$field] ?? null, $allowed, true)) {
                 $public[$field] = $constraints[$field];
             }
+        }
+        if (is_array($constraints['shopping_pending'] ?? null)) {
+            $public['shopping_pending'] = array_values(array_intersect(ChatbotShoppingDecision::INPUTS, $constraints['shopping_pending']));
+        }
+        if (($constraints['flexible_budget'] ?? false) === true) {
+            $public['flexible_budget'] = true;
         }
         $brand = is_string($constraints['brand'] ?? null) ? $constraints['brand'] : '';
         $exclusions = is_array($constraints['excluded_brands'] ?? null) ? array_slice($constraints['excluded_brands'], 0, 6) : [];

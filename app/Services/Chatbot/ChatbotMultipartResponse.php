@@ -26,6 +26,9 @@ class ChatbotMultipartResponse
         }
         $query = $language->withoutStockTiming($query);
         $query = preg_replace('/^(?:price(?: and stock)?|stock|details|specifications) of\s+/iu', '', trim($query)) ?? $query;
+        $advicePrefix = '(?:can you |could you )?(?:recommend|suggest|help me (?:find|choose)|find me)(?:\s+me)?\s+(?:(?:a|an|some)\s+)?';
+        $sharedAdvice = preg_match('/^'.$advicePrefix.'/iu', trim($query)) === 1;
+        $query = preg_replace('/^'.$advicePrefix.'/iu', '', trim($query)) ?? $query;
         $query = preg_replace('/^(?:please\s+)?(?:do you have|can i have|i need|i want|i am looking for|looking for|show me|find|maghanap ng|pangita (?:ug|and)|pangitaa ang|available)\s+(?:(?:a|an)\s+)?/iu', '', trim($query)) ?? $query;
         $requestPrefix = 'do you have|can i have|i need|i want|show me|find|available|price of|stock of|details of|specifications of';
         $query = preg_replace('/[.!?]+\s+(?:(?:also|and)\s*[,:]?\s+)?(?=(?:'.$requestPrefix.')\s)/iu', '; ', $query) ?? $query;
@@ -37,6 +40,9 @@ class ChatbotMultipartResponse
             if (preg_match('/^(?:not|without|except|exclude|under|below|above|budget)\b/iu', trim($clause))) {
                 return [];
             }
+            $explicitBrowse = preg_match('/^(?:show me|do you have|available)\s+/iu', $clause) === 1;
+            $advice = ! $explicitBrowse && ($sharedAdvice || preg_match('/^'.$advicePrefix.'/iu', $clause));
+            $clause = preg_replace('/^'.$advicePrefix.'/iu', '', $clause) ?? $clause;
             $clause = trim(preg_replace('/^(?:'.$requestPrefix.')\s+(?:(?:a|an)\s+)?/iu', '', $clause) ?? $clause, ' ?.!');
             $catalog = app(CatalogSearchIntent::class)->resolveStandalone($clause);
             if ($catalog === null && ! preg_match('/\b(?:recommend|compare|compatible|for|order|payment|refund)\b/iu', $clause)) {
@@ -49,7 +55,8 @@ class ChatbotMultipartResponse
                 return [];
             }
             $parts[$catalog['category'].'|'.$catalog['query']] = [
-                'outcome' => 'supported', 'intent' => 'discovery', 'language' => 'en',
+                'outcome' => 'supported', 'intent' => $advice ? 'recommendation' : 'discovery', 'language' => 'en',
+                'shopping_goal' => $advice ? 'recommend' : ($explicitBrowse ? 'browse' : 'unspecified'),
                 'category_key' => ChatbotProductRanking::FAMILIES[$catalog['category']] ?? 'other', 'search_query' => $clause, 'product_mentions' => [],
                 'attributes' => ['price', 'stock'], 'maximum_php' => null, 'excluded_brands' => [],
                 'brand' => '', 'capacity' => '', 'use_case' => '', 'reference' => 'new',
@@ -106,6 +113,10 @@ class ChatbotMultipartResponse
             $sections[] = app(ChatbotLocalizedResponse::class)->text('I can handle up to two separate requests per message. Please send up to two products or questions first, then send the rest separately.', $language);
         } else {
             foreach ($parts as $index => $part) {
+                if (($part['shopping_goal'] ?? null) === 'recommend' && $part['clarification'] === 'missing_details'
+                    && in_array($part['intent'], ['discovery', 'recommendation'], true)) {
+                    $part = [...$part, 'outcome' => 'supported', 'clarification' => 'none'];
+                }
                 $query = $part['search_query'];
                 $category = ChatbotQueryCategory::Product;
                 $context = [];
@@ -144,7 +155,8 @@ class ChatbotMultipartResponse
                             unset($partState['model_constraints'], $partState['references']['product']);
                         }
                         $previousConstraints = $partState['model_constraints'] ?? [];
-                        $context = app(ChatbotCatalogSelection::class)->select($query, $part, $partState);
+                        $decisionMessage = ($part['shopping_host'] ?? '') === '' ? $query : $query.' '.$part['shopping_host'];
+                        $context = app(ChatbotCatalogSelection::class)->select($decisionMessage, $part, $partState);
                         if (isset($context['selection_constraints'])) {
                             $saved = app(ChatbotCompoundRequest::class)->bounded([$part])[0];
                             $saved['search_query'] = mb_substr($context['search_query'] ?? $saved['search_query'], 0, 250);

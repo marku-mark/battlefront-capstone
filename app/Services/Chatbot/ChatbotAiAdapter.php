@@ -78,6 +78,10 @@ class ChatbotAiAdapter
                 'constraint_updates.*' => ['required', Rule::in(['set', 'clear', 'retain'])],
                 'outcome' => ['required', Rule::in(['supported', 'clarify', 'unsupported'])],
                 'intent' => ['required', Rule::in(ChatbotUnderstandingAgent::INTENTS)],
+                'shopping_goal' => ['sometimes', Rule::in(ChatbotShoppingDecision::GOALS)],
+                'shopping_host' => ['sometimes', 'string', 'max:100'],
+                'missing_inputs' => ['sometimes', 'array', 'list', 'max:4'],
+                'missing_inputs.*' => ['distinct', Rule::in(ChatbotShoppingDecision::INPUTS)],
                 'language' => ['required', Rule::in(['en', 'tl', 'ceb', 'hil', 'und'])],
                 'category_key' => ['required', Rule::in(ChatbotUnderstandingAgent::CATEGORIES)],
                 'search_query' => ['present', 'string', 'max:250'],
@@ -111,6 +115,9 @@ class ChatbotAiAdapter
             if ($this->isPrivateInput($data['search_query'])) {
                 return $this->rejectUnderstanding($budget, $started, $timeout, 'invalid_fields', $providerMs);
             }
+            if (($data['shopping_host'] ?? '') !== '' && mb_stripos($message, $data['shopping_host']) === false) {
+                return $this->rejectUnderstanding($budget, $started, $timeout, 'invalid_fields', $providerMs);
+            }
 
             if ($data['branch'] !== '' && mb_stripos($message, $data['branch']) === false
                 && mb_strtolower($data['branch']) !== mb_strtolower($publicState['constraints']['branch'] ?? '')) {
@@ -126,6 +133,7 @@ class ChatbotAiAdapter
                 $partValidator = Validator::make($part, $rules);
                 if (array_diff(array_keys($part), array_keys($rules)) !== [] || $partValidator->fails()
                     || ($part['intent'] !== 'private' && $this->isPrivateInput($part['search_query']))
+                    || (($part['shopping_host'] ?? '') !== '' && mb_stripos($message, $part['shopping_host']) === false)
                     || ($part['branch'] !== '' && mb_stripos($message, $part['branch']) === false
                         && mb_strtolower($part['branch']) !== mb_strtolower($publicState['constraints']['branch'] ?? ''))) {
                     return $this->rejectUnderstanding($budget, $started, $timeout, 'invalid_part', $providerMs);

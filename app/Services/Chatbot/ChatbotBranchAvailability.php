@@ -289,7 +289,7 @@ class ChatbotBranchAvailability
             ...$this->localIntent($message),
             'intent' => 'discovery', 'operation' => 'new_search', 'reference' => 'new',
             'category_key' => $request['category'], 'search_query' => $request['query'],
-            'branch' => '', 'attributes' => [], 'product_mentions' => [], 'use_case' => $request['use_case'],
+            'branch' => '', 'attributes' => [], 'product_mentions' => [], 'use_case' => $request['use_case'], 'shopping_host' => $request['host'],
         ];
     }
 

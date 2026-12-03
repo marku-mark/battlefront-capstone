@@ -99,6 +99,23 @@ class ChatbotCompoundRequest
         if ($selected === [] && app(CatalogSearchIntent::class)->resolve($clean) !== null) {
             return null;
         }
+        if ($selected === [] && ! $shared) {
+            $continuations = [];
+            foreach ($sections as $index => $section) {
+                $part = app(ChatbotShoppingDecision::class)->continuation($message, $section['constraints']);
+                if ($part !== null) {
+                    $continuations[$index] = $part;
+                }
+            }
+            if (count($continuations) === 1) {
+                return ['parts' => array_values($continuations), 'state' => $state, 'clarification' => null, 'follow_up' => true];
+            }
+            if (count($continuations) > 1 && $fields === []) {
+                $state['pending_section'] = array_intersect_key(reset($continuations), array_flip(['use_case', 'shopping_host', 'shopping_goal']));
+
+                return ['parts' => [], 'state' => $state, 'clarification' => 'Which product section should I refine: '.implode(' or ', array_map($this->label(...), $intents)).'?', 'follow_up' => true];
+            }
+        }
         $interpreted = $language->interpret($query);
         $brand = $this->mentionedBrand($query);
         if ($brand !== '' && ! $shared && mb_strtolower($query) === mb_strtolower($brand)) {

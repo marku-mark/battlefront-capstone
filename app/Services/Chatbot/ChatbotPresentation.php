@@ -22,6 +22,13 @@ class ChatbotPresentation
         $presentation['choices'] = [];
         $presentation['facts'] = [];
         $presentation['clarification'] = isset($context['clarification']) || count($context['knowledge'] ?? []) > 1;
+        if (isset($context['shopping_outcome'])) {
+            $presentation['outcome'] = $context['shopping_outcome'];
+            if (in_array($context['shopping_outcome'], ['clarify', 'evidence_gap'], true)) {
+                return ['intro' => $result['message'], 'products' => [], 'facts' => [], 'choices' => [], 'actions' => [],
+                    'clarification' => $context['shopping_outcome'] === 'clarify', 'outcome' => $context['shopping_outcome']];
+            }
+        }
         if (app(ClassifyChatbotInquiry::class)->containsSensitiveInput($question)) {
             return $presentation;
         }
@@ -33,25 +40,20 @@ class ChatbotPresentation
             $intro = preg_replace('/(?:^|\R)\s*(?:[-*•]|\d+[.)])\s*$/u', '', $intro) ?? $intro;
             $constraints = $context['selection_constraints'] ?? [];
             $wording = app(ChatbotReplyWording::class);
-            $opening = $wording->shoppingOpening($question, $constraints, $language);
             $refinement = $wording->refinement($question, $constraints);
             $brandCleared = ($result['source'] ?? 'fallback') === 'fallback' && $constraints !== []
                 && ($constraints['brand'] ?? '') === '' && ($constraints['excluded_brands'] ?? []) === []
                 && preg_match('/^\s*any brand[.!?]?\s*$/iu', app(ChatbotLanguage::class)->canonical($question)) === 1;
             $presentation['intro'] = $brandCleared ? $this->catalogOpening($language, anyBrand: true)
                 : (trim($intro) !== '' ? trim($intro) : $this->catalogOpening($language));
-            if ($opening !== null) {
-                if ($intro === '' || $intro === $opening || $this->isGenericCatalogOpening($intro)) {
-                    $presentation['intro'] = $opening;
-                    $presentation['_shopping_reply'] = true;
-                } elseif (($result['source'] ?? 'fallback') === 'gemini' && ! str_contains($intro, '?') && ($presentation['follow_up'] ?? '') === '') {
-                    $presentation['follow_up'] = $opening;
-                    $presentation['_shopping_reply'] = true;
-                }
+            if (isset($context['shopping_outcome']) && ($result['source'] ?? 'fallback') === 'fallback'
+                && ($constraints['price']['sort'] ?? null) === null) {
+                $presentation['intro'] = preg_replace('/, ordered by relevance, with main products first(?=[.!?])/iu', '', $presentation['intro'])
+                    ?? $presentation['intro'];
             }
             if (($result['source'] ?? 'fallback') === 'fallback' && ($constraints['use_case'] ?? '') !== ''
                 && ($refinement !== null || $wording->shoppingRequest($question) !== null)) {
-                $presentation['intro'] = implode("\n\n", array_filter([$wording->suitabilityNotice($language), $opening]));
+                $presentation['intro'] = $wording->suitabilityNotice($language);
                 $presentation['_shopping_reply'] = true;
             }
             $presentation['products'] = array_map(function (array $product) use ($language): array {
@@ -247,11 +249,6 @@ class ChatbotPresentation
         }, $paragraphs);
 
         return trim(implode("\n\n", array_filter($paragraphs, fn (string $paragraph): bool => $paragraph !== '')));
-    }
-
-    private function isGenericCatalogOpening(string $text): bool
-    {
-        return preg_match('/^(?:sure[,.!]?\s*)?(?:we (?:have|carry|stock) (?:\w+\s+){1,7}(?:available|in stock)(?: (?:at|in) Sagay(?: branch)?)?|here are (?:some |the )?(?:matching |available )*(?:catalog )?(?:options|products)(?:, ordered by relevance(?:, with main products first)?)?|these matching products are available at the Sagay branch)[.!:]?$/iu', trim($text)) === 1;
     }
 
     /** @param list<string> $names */

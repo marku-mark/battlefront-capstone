@@ -9,7 +9,7 @@ use App\Repositories\Catalog\ProductCatalogRepository;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Log;
 
-/** @phpstan-type CatalogContext array{products: list<array<string, mixed>>, clarification?: string, clarification_code?: string, search_query?: string, price_selection?: array<string, mixed>, selection_constraints?: array<string, mixed>, no_match_message?: string, shopping_message?: string, branch_availability_message?: string, branches?: list<array<string, mixed>>} */
+/** @phpstan-type CatalogContext array{products: list<array<string, mixed>>, clarification?: string, clarification_code?: string, search_query?: string, price_selection?: array<string, mixed>, selection_constraints?: array<string, mixed>, no_match_message?: string, shopping_message?: string, shopping_outcome?: string, branch_availability_message?: string, branches?: list<array<string, mixed>>} */
 class ChatbotCatalogSelection
 {
     public function __construct(private ProductCatalogRepository $catalog, private ResolveProductContext $facts, private ChatbotPriceIntent $prices, private ChatbotProductRanking $ranking) {}
@@ -93,7 +93,7 @@ class ChatbotCatalogSelection
         if ($followUp && ($previous['product_role'] ?? null) === 'accessory' && ! $this->ranking->accessoryRequest($message)) {
             $constraints['product_role'] = 'accessory';
         }
-        $mentions = $intent['product_mentions'];
+        $mentions = array_values(array_filter($intent['product_mentions'], fn (string $name): bool => strcasecmp($name, $intent['shopping_host'] ?? '') !== 0));
         $previousIds = array_slice($this->productIds($state['references']['product'] ?? []), 0, 6);
         $prior = Product::query()->customerEligible()->whereIn('id', $previousIds)->get(['id', 'name', 'product_code']);
         $allowed = $message.' '.implode(' ', $prior->pluck('name')->all());
@@ -132,6 +132,29 @@ class ChatbotCatalogSelection
         }
         if (preg_match('/\bincluding accessories\b/iu', $message)) {
             $constraints['product_role'] = 'any';
+        }
+        $readiness = app(ChatbotShoppingDecision::class);
+        $decision = $readiness->evaluate($canonical, $intent, $price, $query, $previous, $ids !== null || $alternatives);
+        $selection = [
+            'category_key' => $intent['category_key'], 'search_query' => $query,
+            'branch' => $intent['branch'], 'availability' => $intent['availability'], 'intent' => $intent['intent'],
+            'operation' => $intent['operation'], 'attributes' => $intent['attributes'] ?? [],
+            'price' => array_intersect_key($price, array_flip(['sort', 'minimum', 'maximum', 'minimum_inclusive', 'maximum_inclusive'])),
+            'product_role' => $constraints['product_role'], 'brand' => $intent['brand'], 'capacity' => $intent['capacity'],
+            'excluded_brands' => $constraints['excluded_brands'], 'use_case' => $intent['use_case'],
+        ];
+        if ($decision['goal'] !== 'unspecified') {
+            $selection = [...$selection, 'shopping_goal' => $decision['goal'], 'shopping_host' => $decision['host'],
+                'requires_host' => $decision['host'] !== '' || in_array('host', $decision['missing'], true),
+                'flexible_budget' => $decision['flexible_budget'], 'shopping_pending' => $decision['missing']];
+        }
+        if ($decision['missing'] !== []) {
+            return ['products' => [], 'clarification' => $readiness->question($decision['missing'], $intent['category_key'], $query),
+                'clarification_code' => 'shopping_details', 'selection_constraints' => $selection, 'shopping_outcome' => 'clarify'];
+        }
+        if ($decision['evidence_gap']) {
+            return ['products' => [], 'no_match_message' => 'I don’t have verified specifications for that model, so I can’t confirm which products will work with it.',
+                'selection_constraints' => [...$selection, 'shopping_evidence_gap' => true], 'shopping_outcome' => 'evidence_gap'];
         }
         $anchors = $ids ?? ($alternatives ? ($comparisonPosition > 0 ? array_slice($previousIds, $comparisonPosition - 1, 1) : $previousIds) : []);
         if ($alternatives) {
@@ -264,6 +287,13 @@ class ChatbotCatalogSelection
                 || (! $product['is_demo'] && in_array($product['inventory']['status'], ['in_stock', 'low_stock'], true));
         })->values()->all();
         $products = array_values($products);
+        if ($decision['verified_host'] !== null) {
+            $products = $readiness->verifiedMatches($decision['verified_host'], $products);
+            if ($products === []) {
+                return ['products' => [], 'no_match_message' => 'I couldn’t verify a compatible option among the products that match your search.',
+                    'selection_constraints' => [...$selection, 'shopping_evidence_gap' => true], 'shopping_outcome' => 'evidence_gap'];
+            }
+        }
         $ordered = $exact && $price['sort'] === null ? $products : $this->ranking->order($products, $price['sort'], $constraints['product_role'] === 'accessory', $broad, $constraints['product_role'] === 'any' || $exact);
         $products = array_slice($ordered, 0, 6);
         $scope = $exact ? 'selected_products' : ($broad ? ($constraints['product_role'] === 'any' ? 'catalog_all_products' : 'catalog_main_products') : 'matching_catalog');
@@ -287,11 +317,13 @@ class ChatbotCatalogSelection
         }
 
         $context = ['products' => $products, 'search_query' => $query, 'price_selection' => $priceEvidence,
-            'selection_constraints' => ['category_key' => $intent['category_key'], 'search_query' => $query,
-                'branch' => $intent['branch'], 'availability' => $intent['availability'], 'intent' => $intent['intent'], 'operation' => $intent['operation'], 'attributes' => $intent['attributes'] ?? [],
-                'price' => array_intersect_key($price, array_flip(['sort', 'minimum', 'maximum', 'minimum_inclusive', 'maximum_inclusive'])),
-                'product_role' => $constraints['product_role'], 'brand' => $intent['brand'], 'capacity' => $intent['capacity'],
-                'excluded_brands' => $constraints['excluded_brands'], 'use_case' => $intent['use_case']]];
+            'selection_constraints' => [...$selection, 'search_query' => $query, 'price' => array_intersect_key($price, array_flip(['sort', 'minimum', 'maximum', 'minimum_inclusive', 'maximum_inclusive']))]];
+        if ($decision['goal'] !== 'unspecified') {
+            $context['shopping_outcome'] = $decision['goal'] === 'browse' ? 'browse' : 'answer';
+        }
+        if ($decision['verified_host'] !== null) {
+            $context['shopping_message'] = 'These options passed the available checks for that model. Other parts or configurations may affect compatibility.';
+        }
         if ($request?->productIds !== null) {
             $context['selection_constraints']['branch_product_ids'] = $request->productIds;
         }

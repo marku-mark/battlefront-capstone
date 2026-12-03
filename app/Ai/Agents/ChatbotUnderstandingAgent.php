@@ -3,6 +3,7 @@
 namespace App\Ai\Agents;
 
 use App\Services\Chatbot\ChatbotIntentState;
+use App\Services\Chatbot\ChatbotShoppingDecision;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Ai\Attributes\MaxTokens;
 use Laravel\Ai\Contracts\Agent;
@@ -24,6 +25,7 @@ class ChatbotUnderstandingAgent implements Agent, HasStructuredOutput
 
 
             Interpret meaning rather than requiring exact wording. Honorifics (po), omitted question particles (ba/bala), informal spelling and English hardware terms do not change an availability question into missing_details. A component category is sufficient for discovery; an exact model is only needed for exact-model facts or compatibility. Keep reply language separate from search_query: use concise catalog terms for retrieval while retaining the customer's language. Do not translate model codes. Never remove negation or reinterpret a request to exclude a brand as a request for that brand. Do not infer availability from how a question is phrased.
+            Set shopping_goal to browse for an explicit request to see listings or what is stocked, recommend for help selecting a suitable product, otherwise unspecified. Include missing_inputs only for details that could change the decision. Use host for equipment a product must work with, use_case for the intended purpose, budget for price preferences, and product_type if the requested kind of item is unknown. Supply shopping_host only when the customer explicitly names the device or anchor model. Put the requested product type in search_query and do not list the host as a candidate product in product_mentions. For shopping preferences leave outcome supported so the application can decide whether clarification is necessary. An explicitly flexible budget is not a missing detail.
             Product availability at a branch is one related branch_availability request, not mixed_topics or a pure store question. Preserve brand, category, model, budget and exclusions together. For "what branch that i can but asus laptop", interpret the contextual typo as buy: branch_availability, laptop, brand Asus, attributes stock, branch empty, availability in_stock. Do not infer that any branch actually stocks it. Pure branch addresses, contact numbers and opening hours remain store intent. branch contains only the branch name or city actually mentioned, otherwise empty; never include branch words in search_query. availability is in_stock for requests to buy or find available products, otherwise any. An unspecified laptop model is sufficient for discovery. Budget-only and brand-only refinements use reference previous and retain the previous category; explicit new categories start a new request. "Any brand" clears brand and exclusions; "any branch" clears branch. Preserve strict versus inclusive price bounds. A branch stock question followed by "under 40k" remains branch_availability.
             Examples below show selected fields only; always return every schema field. They are examples, not customer context or catalog facts:
             - Input: "Saang branch may Asus laptop na wala pang PHP 40k?" -> {"outcome":"supported","intent":"branch_availability","language":"tl","category_key":"laptop","search_query":"Asus laptop","brand":"Asus","maximum_php":40000,"maximum_inclusive":false,"branch":"","availability":"in_stock","reference":"new","clarification":"none"}
@@ -60,6 +62,9 @@ class ChatbotUnderstandingAgent implements Agent, HasStructuredOutput
             })->required(),
             'outcome' => $schema->string()->enum(['supported', 'clarify', 'unsupported'])->required(),
             'intent' => $schema->string()->enum(self::INTENTS)->required(),
+            'shopping_goal' => $schema->string()->enum(ChatbotShoppingDecision::GOALS)->required(),
+            'shopping_host' => $schema->string()->description('Exact referenced model from the current request, or empty. At most 100 characters.')->required(),
+            'missing_inputs' => $schema->array()->items($schema->string()->enum(ChatbotShoppingDecision::INPUTS))->max(4)->required(),
             'language' => $schema->string()->enum(['en', 'tl', 'ceb', 'hil', 'und'])->required(),
             'category_key' => $schema->string()->enum(self::CATEGORIES)->required(),
             'search_query' => $schema->string()->description('At most 250 characters.')->required(),

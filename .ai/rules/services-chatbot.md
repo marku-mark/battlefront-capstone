@@ -80,3 +80,6 @@ Keep remembered dialogue state local by default. Model-led understanding may for
 
 ## Keep Python dialogue suggestions advisory
 Send only fixed public cue IDs, topic labels, language and a reference count bucket after Laravel privacy and choice checks. Keep identity-bound state, current facts and answer decisions in Laravel. Staging observation records aggregate outcomes without applying suggestions. Apply suggestions only to fingerprinted offline replay until reviewed quality and staging latency support a separate rollout decision.
+
+## Resolve material shopping gaps before retrieving candidates
+For recommendation turns, Laravel decides whether a supplied constraint or missing detail changes what can be supported. Clarify before catalog candidate lookup when an input is material; an unresolved section has no cards, shopping actions, or product references. Explicit browsing and exact factual queries can answer directly. Preserve bounded follow-up constraints and use current reviewed evidence for compatibility, including on provider fallback. Only authoritative identity lookups may run before readiness when needed.

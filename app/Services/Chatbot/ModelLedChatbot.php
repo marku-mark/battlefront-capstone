@@ -101,6 +101,10 @@ class ModelLedChatbot
                 unset($state['pending_clarification']);
                 $intent = $this->ai->understand($message, $public, requiresReviewedDraft: (int) config('ai_integration.gemini.max_calls', 3) >= 3);
             }
+            if (($intent['shopping_goal'] ?? null) === 'recommend' && ($intent['clarification'] ?? null) === 'missing_details'
+                && in_array($intent['intent'], ['discovery', 'recommendation'], true)) {
+                $intent = [...$intent, 'outcome' => 'supported', 'clarification' => 'none'];
+            }
             if (($intent['clarification'] ?? null) === 'cpu_meaning'
                 && (app(CatalogSearchIntent::class)->resolve(trim($this->language->canonical($message), ' ?.!'))['category'] ?? null) === 'Processor') {
                 $intent = [...$intent, 'outcome' => 'supported', 'intent' => 'discovery', 'category_key' => 'processor',
@@ -226,7 +230,8 @@ class ModelLedChatbot
                     } elseif (($context['products'] ?? []) === [] && ($context['branches'] ?? []) === [] && ($context['knowledge'] ?? []) === [] && ! isset($context['guidance'])) {
                         $trace->record('no_match', 'retrieval');
                     }
-                    $fallback = $context === [] ? null : app(RenderChatbotFallback::class)->execute($category, $intent['search_query'], $context);
+                    $fallback = $context['shopping_message'] ?? ($context === [] ? null
+                        : app(RenderChatbotFallback::class)->execute($category, $intent['search_query'], $context));
                     $text = $context['clarification'] ?? $fallback ?? match ($category) {
                         ChatbotQueryCategory::Store => 'Store information is currently unavailable. Please try again later.',
                         ChatbotQueryCategory::Faq => 'Approved information for that question is currently unavailable.',
@@ -259,15 +264,18 @@ class ModelLedChatbot
                         }
                     }
                 }
-                if ($intent['reference'] === 'new' && ! isset($context['clarification'])) {
+                if ($intent['reference'] === 'new' && (! isset($context['clarification']) || ($context['shopping_outcome'] ?? '') === 'clarify')) {
                     unset($state['references']['product'], $state['model_constraints']);
                 }
                 if ($intent['clarification'] === 'none') {
                     unset($state['pending_clarification']);
                 }
-                if ($intent['outcome'] === 'supported' && ! isset($context['clarification'])) {
+                if ($intent['outcome'] === 'supported' && (! isset($context['clarification']) || ($context['shopping_outcome'] ?? '') === 'clarify')) {
                     $state['model_constraints'] = $context['selection_constraints'] ?? array_intersect_key($intent, array_flip(['category_key', 'maximum_php', 'excluded_brands', 'brand', 'capacity', 'use_case']));
                 }
+            }
+            if (in_array($context['shopping_outcome'] ?? null, ['clarify', 'evidence_gap'], true)) {
+                unset($state['pending'], $state['product_clarification'], $state['references']['product']);
             }
             if (($context['selection_constraints']['intent'] ?? null) === 'branch_availability') {
                 $state['model_constraints'] = $context['selection_constraints'];
