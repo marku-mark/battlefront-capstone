@@ -14,6 +14,8 @@ use Laravel\Ai\Responses\Data\Meta;
 use Laravel\Ai\Responses\Data\Usage;
 use Laravel\Ai\Responses\StructuredTextResponse;
 
+beforeEach(fn () => config(['ai_integration.enabled' => true]));
+
 test('output-limit signals remain bounded diagnostics and never approve an unreviewed reply', function () {
     config(['ai_integration.gemini.max_calls' => 2, 'ai_integration.gemini.tokens_per_minute' => 30000]);
     ChatbotEvidenceAgent::fake([new StructuredTextResponse([
@@ -104,6 +106,7 @@ test('understanding reports a single timed stage outcome for malformed output', 
 })->with([
     'position outside the schema range' => [['position' => 7], 'position_out_of_range'],
     'unknown field' => [['unexpected' => 'untrusted content'], 'unknown_field'],
+    'private rewritten query' => [['search_query' => 'Check my order BF-987654'], 'invalid_fields'],
     'branch absent from the request' => [['branch' => 'Sagay'], 'ungrounded_branch'],
 ]);
 

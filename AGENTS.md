@@ -39,6 +39,7 @@ This project has domain-specific skills available in `**/skills/**`. You MUST ac
 ## Documentation Files
 
 - You must only create documentation files if explicitly requested by the user.
+- Plans and handoffs are covered by the standing user request documented in the Plan and Handoff Archive section.
 
 ## Replies
 
@@ -223,6 +224,19 @@ Understand → Plan → Implement → Test → Explain → Human Review → Comp
 Do not treat implementation as complete merely because code was generated.
 
 Do not treat passing tests as automatic human approval.
+
+---
+
+## Plan and Handoff Archive
+
+This workflow applies to every agent and every task for which we make a plan, including planning-only requests.
+
+- Keep one folder per task at `docs/plans/YYYY-MM-DD-short-task-name/`, using the date the plan was first made. Store the current plan in `plan.md` and the progress record in `handoff.md`. Reuse the same folder when the plan is revised or work resumes.
+- Save the plan and initialize the handoff as soon as workspace writes are permitted, before implementation begins. When the current mode restricts file writes, preserve the plan in the conversation and save both files when writes are permitted. A saved plan records intent and does not grant implementation approval.
+- Give each item in `plan.md` a stable ID such as `P1`, `P2`, or `P3`. Keep existing IDs when revising the plan and assign new IDs to new items.
+- In `handoff.md`, keep a checklist of unfinished items in the order they should be tackled. Reference each item's plan ID and state its next action and any blocker. Keep an item open until its required verification passes. For pending verification, include the exact command or manual check and the expected result.
+- Update the checklist after meaningful progress and before pausing or handing off. When every plan item is complete, write `All plan items complete.` Read both files before resuming.
+- For work across repositories, keep the pair in the repository that owns the task and list the other repositories in the plan. Keep credentials and private data out of both files.
 
 ---
 

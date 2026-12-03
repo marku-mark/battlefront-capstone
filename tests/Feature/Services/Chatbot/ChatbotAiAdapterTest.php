@@ -19,6 +19,8 @@ use Laravel\Ai\Exceptions\AiException;
 use Laravel\Ai\Exceptions\ProviderConnectionException;
 use Laravel\Ai\Prompts\AgentPrompt;
 
+beforeEach(fn () => config(['ai_integration.enabled' => true]));
+
 test('returns generated wording from minimized authoritative context', function () {
     Http::preventStrayRequests();
     config()->set('ai.providers.gemini.key', 'test-secret-that-must-not-be-forwarded');

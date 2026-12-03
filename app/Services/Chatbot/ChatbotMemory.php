@@ -14,7 +14,7 @@ class ChatbotMemory
     private const DURABLE_FIELDS = [
         '_memory', 'active', 'catalog_constraints', 'component_references', 'faq_question',
         'language', 'language_preference', 'model_constraints', 'pending_clarification',
-        'product_clarification', 'product_reply_intent', 'references', 'store_intent',
+        'product_clarification', 'product_reply_intent', 'references', 'resumable_topics', 'store_intent', 'unresolved_topics',
     ];
 
     public function enabled(string $subject): bool

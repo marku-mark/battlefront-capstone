@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\CatalogProjection;
 use App\Services\Chatbot\ChatbotLanguageHint;
+use App\Services\Chatbot\ChatbotProviderBudget;
 use App\Services\Chatbot\Retrieval\EmbeddingFallback;
 use App\Services\Chatbot\Retrieval\QdrantClient;
 use App\Services\Chatbot\Retrieval\RetrievalFailure;
@@ -94,6 +95,14 @@ class ChatbotDiagnostics extends Command
             $rows[] = [$metric, Cache::get($prefix.$metric, 0)];
         }
         $this->table(['Today: duration buckets are exclusive', 'Count'], $rows);
+        $routeRows = [];
+        foreach (['web', 'mobile'] as $channel) {
+            foreach (['deterministic', 'generated', 'degraded'] as $outcome) {
+                $summary = app(ChatbotProviderBudget::class)->latencySummary($channel, $outcome);
+                $routeRows[] = [$channel, $outcome, $summary['turns'], $summary['p50_upper_ms'], $summary['p95_upper_ms']];
+            }
+        }
+        $this->table(['Today: channel', 'Outcome', 'Turns', 'p50 bucket upper bound (ms)', 'p95 bucket upper bound (ms)'], $routeRows);
         $roleRows = [];
         foreach (['scope', 'response', 'validation'] as $role) {
             $rolePrefix = 'chatbot:role:'.now()->format('Ymd').':'.$role.':';
@@ -107,6 +116,19 @@ class ChatbotDiagnostics extends Command
             $stageRows[] = [$stage, Cache::get($stagePrefix.'completed', 0), Cache::get($stagePrefix.'failed', 0), Cache::get($stagePrefix.'cache_hit', 0), Cache::get($stagePrefix.'cache_miss', 0), Cache::get($stagePrefix.'duration_ms', 0)];
         }
         $this->table(['Stage', 'Completed', 'Failed', 'Cache hits', 'Cache misses', 'Total milliseconds'], $stageRows);
+        $dialoguePrefix = 'chatbot:stage:'.now()->format('Ymd').':dialogue_hint:';
+        $dialogueMode = config('ai_integration.dialogue_hint.mode');
+        $this->table(['Dialogue helper', 'Value'], [
+            ['Mode', in_array($dialogueMode, ['off', 'observe'], true) ? $dialogueMode : 'invalid'],
+            ['Accepted for observation', Cache::get($dialoguePrefix.'completed', 0)],
+            ['Abstained', Cache::get($dialoguePrefix.'abstained', 0)],
+            ['Invalid or unavailable', Cache::get($dialoguePrefix.'invalid_response', 0)],
+        ]);
+        $dialogueRows = [];
+        foreach ([...ChatbotProviderBudget::DIALOGUE_LATENCY_BOUNDS_MS, 'over'] as $bucket) {
+            $dialogueRows[] = [$bucket, Cache::get($dialoguePrefix.'latency_'.$bucket, 0)];
+        }
+        $this->table(['Dialogue helper latency bucket upper bound (ms)', 'Calls'], $dialogueRows);
         $skipRows = [];
         foreach (['qdrant', 'neo4j'] as $provider) {
             foreach (['disabled', 'unsafe_query', 'empty_query', 'circuit_open', 'no_current_seeds', 'invalid_configuration', 'deadline_exceeded', 'provider_http', 'transport', 'invalid_response', 'embedding_budget', 'local_or_embedding_failure'] as $reason) {

@@ -5,6 +5,7 @@ return [
     'full_catalog_pipeline' => env('CHATBOT_FULL_CATALOG_PIPELINE', false),
     'model_led' => env('CHATBOT_MODEL_LED_ENABLED', false),
     'multipart' => env('CHATBOT_MULTIPART_ENABLED', false),
+    'dialogue_repair' => env('CHATBOT_DIALOGUE_REPAIR_ENABLED', false),
     'adaptive' => env('CHATBOT_ADAPTIVE_PIPELINE', false),
     'typed_claims' => env('CHATBOT_TYPED_CLAIMS_ENABLED', false),
     'enabled' => env('CHATBOT_AI_INTEGRATION_ENABLED', false),
@@ -19,6 +20,12 @@ return [
         'token' => env('CHATBOT_LANGUAGE_HINT_TOKEN'),
         'model_version' => env('CHATBOT_LANGUAGE_HINT_MODEL_VERSION'),
         'languages' => array_filter(array_map('trim', explode(',', (string) env('CHATBOT_LANGUAGE_HINT_LANGUAGES', '')))),
+    ],
+    'dialogue_hint' => [
+        'mode' => env('CHATBOT_DIALOGUE_HINT_MODE', 'off'),
+        'origin' => env('CHATBOT_DIALOGUE_HINT_ORIGIN'),
+        'token' => env('CHATBOT_DIALOGUE_HINT_TOKEN'),
+        'model_version' => env('CHATBOT_DIALOGUE_HINT_MODEL_VERSION'),
     ],
     'failure_review' => [
         'enabled' => env('CHATBOT_FAILURE_REVIEW_ENABLED', true),

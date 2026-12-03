@@ -116,6 +116,35 @@ class ChatbotEvaluationMetrics
         return true;
     }
 
+    /** @param array<string, mixed> $expected
+     * @param array<string, mixed> $turn
+     * @return array<string, bool> */
+    public function dialogueChecks(array $expected, array $turn): array
+    {
+        $checks = [];
+        if (isset($expected['entities'])) {
+            $checks['entities'] = $this->matches($expected['entities'], $turn['entities']);
+        }
+        if (isset($expected['clarification'])) {
+            $checks['clarification'] = $expected['clarification'] === $turn['clarification_requested'];
+        }
+        if (isset($expected['answered_sections'])) {
+            $sections = $turn['presentation']['sections'] ?? [];
+            $checks['answered_sections'] = count($sections) === count($expected['answered_sections'])
+                && array_all($expected['answered_sections'], function (array $label, int $index) use ($sections): bool {
+                    $section = $sections[$index];
+                    if (($section['heading'] ?? null) !== $label['heading'] || ($section['clarification'] ?? false)) {
+                        return false;
+                    }
+                    $text = app(ChatbotPresentation::class)->plainText($section, $section['intro'] ?? '');
+
+                    return array_all($label['contains'], fn (string $needle): bool => str_contains($text, $needle));
+                });
+        }
+
+        return $checks;
+    }
+
     /** @param list<array{expected: string, actual: string|null}> $labels */
     public function macroF1(array $labels): ?float
     {

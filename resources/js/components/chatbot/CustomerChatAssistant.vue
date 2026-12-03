@@ -66,14 +66,10 @@ onMounted(() => {
                 0,
                 ...saved.messages.map((message) => Number(message.id) || 0),
             ) + 1;
-        inquiry.message = saved.draft;
         isOpen.value = saved.isOpen === true;
         savedScrollTop = Number.isFinite(saved.scrollTop) ? saved.scrollTop : 0;
         showQuickQuestions.value = messages.value.length === 0;
         transcriptExpiresAt = saved.expiresAt;
-        if (saved.pending)
-            requestError.value =
-                'Your previous question was interrupted. Please send it again.';
         void nextTick(() => {
             if (conversation.value)
                 conversation.value.scrollTop = savedScrollTop;
@@ -126,8 +122,6 @@ function persistTranscript() {
         page.props.chatbotMemory?.identity,
         {
             messages: messages.value,
-            draft: pendingMessage.value || inquiry.message,
-            pending: Boolean(pendingMessage.value),
             isOpen: isOpen.value,
             scrollTop: conversation.value?.scrollTop ?? savedScrollTop,
         },
@@ -149,7 +143,11 @@ function contextStorage() {
     }
 }
 
-function persistContext() {
+function persistContext(retain) {
+    if (!retain) {
+        clearChatContext(contextStorage());
+        return;
+    }
     writeChatContext(
         contextStorage(),
         page.props.chatbotMemory?.identity,
@@ -385,20 +383,25 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
         }
 
         const replyId = nextMessageId + 1;
+        const retain = response.retain_in_browser === true;
         receivedReply = true;
         messages.value.push(
-            { id: nextMessageId++, role: 'customer', content: message },
+            { id: nextMessageId++, role: 'customer', content: message, retain },
             {
                 id: nextMessageId++,
                 role: 'assistant',
                 content: response.message,
                 presentation: safePresentation(response.presentation),
                 source: response.source,
+                retain,
             },
         );
         inquiry.message = quickQuestion !== null ? draft : '';
         inquiry.context_token = response.context_token ?? null;
-        persistContext();
+        if (response.context_status === 'stale') {
+            requestError.value = 'The earlier chat context changed. Include the product, branch, or order reference if you need to continue it.';
+        }
+        persistContext(retain);
         showQuickQuestions.value = false;
         void showReply(replyId);
     } catch {

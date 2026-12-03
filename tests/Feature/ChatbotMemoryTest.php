@@ -63,6 +63,10 @@ test('memory cannot cross identity scopes and old tokens cannot overwrite newer 
     expect($tokens->decode($stale, 'web:a:guest'))->toBe([]);
     expect($tokens->decode($second, 'web:a:guest')['references']['product'])->toBe([15]);
     expect(DB::table('chatbot_conversations')->count())->toBe(1);
+
+    $reply = app(ChatbotConversation::class)->respond('How much is it?', null, $first, 'web:a');
+    expect($reply['context_status'])->toBe('stale');
+    expect($tokens->decode($second, 'web:a:guest')['references']['product'])->toBe([15]);
 });
 
 test('transient memory write failure preserves short-lived context', function () {
@@ -76,6 +80,19 @@ test('transient memory write failure preserves short-lived context', function ()
     expect($tokens->decode($token, 'web:a:guest'))->toBe($state)
         ->and($tokens->decode($token, 'web:b:guest'))->toBe([]);
     expect(DB::table('chatbot_conversations')->count())->toBe(0);
+});
+
+test('oversized transient context retains the language without returning an unusable token', function () {
+    $tokens = app(ChatbotConversationToken::class);
+    $token = $tokens->encode([
+        'active' => 'product',
+        'language_preference' => 'ceb',
+        'pending' => ['product' => str_repeat('sample ', 3000)],
+    ], 'web:a:guest');
+
+    expect(strlen($token))->toBeLessThanOrEqual(ChatbotConversationToken::MAX_LENGTH)
+        ->and($tokens->decode($token, 'web:a:guest'))
+        ->toBe(['active' => 'product', 'language_preference' => 'ceb']);
 });
 
 test('private order state stays in the expiring token and rephrasing rechecks current facts', function () {

@@ -18,7 +18,7 @@ use Laravel\SerializableClosure\SerializableClosure;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\Process\Process;
 
-/** Keep MySQL fixtures committed separately from Feature's shared SQLite transaction. */
+/** Keep committed fixtures on a separate connection from RefreshDatabase's transaction. */
 beforeEach(function () {
     if (getenv('BATTLEFRONT_COD_MYSQL_TESTS') !== '1') {
         $this->markTestSkipped('Enable BATTLEFRONT_COD_MYSQL_TESTS=1 to create a disposable MySQL database for COD integration tests.');
@@ -34,17 +34,16 @@ beforeEach(function () {
     DB::connection('cod_mysql_server')->statement('CREATE DATABASE `'.$this->codDatabase.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
     $this->codDatabaseCreated = true;
     $connection['database'] = $this->codDatabase;
-    config(['database.connections.mysql' => $connection]);
-    DB::purge('mysql');
-    DB::setDefaultConnection('mysql');
-    Artisan::call('migrate', ['--database' => 'mysql', '--force' => true, '--no-interaction' => true]);
+    config(['database.connections.cod_mysql' => $connection]);
+    DB::setDefaultConnection('cod_mysql');
+    Artisan::call('migrate', ['--database' => 'cod_mysql', '--force' => true, '--no-interaction' => true]);
 });
 
 afterEach(function () {
     if (! ($this->codDatabaseCreated ?? false)) {
         return;
     }
-    DB::purge('mysql');
+    DB::purge('cod_mysql');
     DB::setDefaultConnection($this->codOriginalConnection);
     if (preg_match('/\Abattlefront_cod_test_[a-f0-9]{12}\z/', $this->codDatabase) !== 1) {
         throw new RuntimeException('Refusing to clean up an unexpected database name.');
@@ -68,9 +67,8 @@ function waitForCodWorker(Closure $ready): void
 function codConcurrentTask(array $connection, int $orderId, string $operation, ?string $lockedPath = null, ?string $releasePath = null, ?int $actorId = null, ?int $handlerId = null): Closure
 {
     return function () use ($connection, $orderId, $operation, $lockedPath, $releasePath, $actorId, $handlerId): string {
-        config(['database.connections.mysql' => $connection]);
-        DB::purge('mysql');
-        DB::setDefaultConnection('mysql');
+        config(['database.connections.cod_mysql' => $connection]);
+        DB::setDefaultConnection('cod_mysql');
         $processing = app(OrderProcessingService::class);
         DB::beginTransaction();
         try {
@@ -124,13 +122,13 @@ function startCodWorker(Closure $task): Process
 }
 
 test('real MySQL overlap serializes delivery and COD collection without duplicate sales', function (string $firstOperation, string $secondOperation, ShipmentStatus $initial, array $expectedOutcomes) {
-    expect(DB::connection('mysql')->selectOne('SELECT @@session.time_zone AS timezone')->timezone)->toBe('+00:00');
+    expect(DB::connection('cod_mysql')->selectOne('SELECT @@session.time_zone AS timezone')->timezone)->toBe('+00:00');
 
     $order = Order::factory()->cashOnDelivery()->create(['status' => OrderStatus::Processing]);
     Shipment::factory()->for($order)->withHandoffDetails($order->total_amount)->create(['status' => $initial, 'delivered_at' => $initial === ShipmentStatus::Delivered ? now() : null]);
     $stock = Inventory::factory()->create(['quantity' => 8]);
     OrderItem::factory()->for($order)->create(['product_id' => $stock->product_id, 'quantity' => 2, 'price_at_time' => '50.00']);
-    $connection = config('database.connections.mysql');
+    $connection = config('database.connections.cod_mysql');
     $barrier = storage_path('framework/testing/cod-'.bin2hex(random_bytes(6)));
     mkdir($barrier, 0777, true);
     $lockedPath = $barrier.'/locked';
@@ -220,7 +218,7 @@ test('real MySQL overlap serializes handler claims reassignment and COD collecti
     Shipment::factory()->for($order)->withHandoffDetails($order->total_amount)->create(['status' => ShipmentStatus::Delivered, 'delivered_at' => now()]);
     $stock = Inventory::factory()->create(['quantity' => 7]);
     OrderItem::factory()->for($order)->create(['product_id' => $stock->product_id, 'quantity' => 2, 'price_at_time' => '50.00']);
-    $connection = config('database.connections.mysql');
+    $connection = config('database.connections.cod_mysql');
     $barrier = storage_path('framework/testing/handler-'.bin2hex(random_bytes(6)));
     mkdir($barrier, 0777, true);
     $lockedPath = $barrier.'/locked';

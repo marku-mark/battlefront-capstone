@@ -15,6 +15,7 @@ class ClassifyChatbotInquiry
         '/\bpayment-proofs[\/\\\\]\S+/iu',
         '/\bpayment[\s_-]*proof(?:[\s_-]*path)?\s*[:=]\s*\S+/iu',
         '/\b(?:my|aking|akong|akon)\s+(?:(?:shipping|delivery|billing)\s+)?(?:address|phone(?:\s+number)?|mobile(?:\s+number)?|email(?:\s+address)?|full\s+name)\s*(?::|=|\bis\b)\s*\S+/iu',
+        '/\b(?:my name is|ang pangalan ko ay|ang akong ngalan kay|ang akon ngalan amo)\s+\p{L}+/iu',
         '/[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}/iu',
         '/(?<!\d)(?:\+63[\s-]?|0)9(?:[\s-]?\d){9}(?!\d)/u',
     ];
@@ -62,6 +63,7 @@ class ClassifyChatbotInquiry
 
     public function containsSensitiveInput(string $message): bool
     {
+        $message = preg_replace('/\p{Cf}/u', '', $message) ?? $message;
         if (preg_match('/\b(?:password|passcode|senha|kontrasenyas|otp|pin|secret|credential|card number|cvv|api[ _-]?key)\s*(?::|=|\bis\b|\bko\b|\bnako\b)?\s*[\w@!#$%*.-]*\d[\w@!#$%*.-]*/iu', $message) === 1
             || preg_match('/\b(?:sk-|AIza)[a-z0-9_-]{12,}\b|\b\d{4}[ -]?\d{4}[ -]?\d{4}[ -]?\d{4}\b/iu', $message) === 1) {
             return true;
@@ -77,6 +79,7 @@ class ClassifyChatbotInquiry
 
     public function isPrivateSupport(string $message): bool
     {
+        $message = preg_replace('/\p{Cf}/u', '', $message) ?? $message;
         if (preg_match('/\bbf[\s\W_]*\d+\b/iu', $message) === 1) {
             return true;
         }

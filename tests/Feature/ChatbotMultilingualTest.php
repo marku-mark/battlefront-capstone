@@ -19,7 +19,6 @@ use App\Services\Chatbot\ChatbotLanguage;
 use App\Services\Chatbot\ChatbotOrchestrationService;
 use Illuminate\Support\Facades\Http;
 use Laravel\Ai\Exceptions\AiException;
-use Laravel\Ai\Prompts\AgentPrompt;
 
 beforeEach(fn () => Http::preventStrayRequests());
 
@@ -138,7 +137,7 @@ test('multilingual price questions use current facts without AI classification',
     expect($result['category'])->toBe(ChatbotQueryCategory::Product);
     expect($result['message'])->toContain('Logitech G502 Mouse', 'PHP 899.00');
     ChatbotIntentAgent::assertNeverPrompted();
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 })->with([
     'English' => 'How much is the Logitech G502 Mouse?',
@@ -189,21 +188,19 @@ test('localized location inquiries use only published branches', function (strin
     ChatbotIntentAgent::assertNeverPrompted();
 })->with(['Diin kamo dampi?', 'Asa inyong tindahan?', 'Saan kayo located?']);
 
-test('language selection controls dynamic instructions without changing authoritative facts', function (string $message, string $language, string $wording) {
+test('language selection retains authoritative facts in local replies', function (string $message, string $language) {
     Product::factory()->available()->create(['name' => 'Logitech G502 Mouse', 'price' => '899.00']);
-    ChatbotResponseAgent::fake([$wording])->preventStrayPrompts();
+    $result = app(ChatbotConversation::class)->respond($message, null, null, 'language');
 
-    $result = app(ChatbotOrchestrationService::class)->respond($message);
-
-    expect($result['message'])->toBe($wording);
-    ChatbotResponseAgent::assertPrompted(fn (AgentPrompt $prompt): bool => str_contains($prompt->agent->instructions(), 'Reply in '.$language)
-        && str_contains($prompt->prompt, '899.00') && str_contains($prompt->prompt, 'Logitech G502 Mouse'));
+    expect($result['language'])->toBe($language);
+    expect($result['message'])->toContain('Logitech G502 Mouse', 'PHP 899.00');
+    ChatbotResponseAgent::assertNeverPrompted();
     ChatbotIntentAgent::assertNeverPrompted();
 })->with([
-    ['Magkano ang Logitech G502 Mouse?', 'Tagalog', 'Ang presyo ay PHP 899.00.'],
-    ['Pila ang Logitech G502 Mouse? Answer in Hiligaynon.', 'Hiligaynon', 'Ang presyo amo ang PHP 899.00.'],
-    ['Pila ang Logitech G502 Mouse? Reply in Bisaya.', 'Cebuano', 'Ang presyo kay PHP 899.00.'],
-    ['Price of Logitech G502 Mouse? Answer in English.', 'English', 'The price is PHP 899.00.'],
+    ['Magkano ang Logitech G502 Mouse?', 'tl'],
+    ['Pila ang Logitech G502 Mouse? Answer in Hiligaynon.', 'hil'],
+    ['Pila ang Logitech G502 Mouse? Reply in Bisaya.', 'ceb'],
+    ['Price of Logitech G502 Mouse? Answer in English.', 'en'],
 ]);
 
 test('language-only switches retain references and localized follow ups requery facts', function (string $followUp) {
@@ -220,7 +217,7 @@ test('language-only switches retain references and localized follow ups requery 
     $state = app(ChatbotConversationToken::class)->decode($next['context_token'], 'test-session:guest');
     expect($state['language'])->toBe('hil');
     expect($state)->not->toHaveKeys(['price', 'stock', 'message']);
-    ChatbotResponseAgent::assertPromptedTimes(2);
+    ChatbotResponseAgent::assertNeverPrompted();
     ChatbotIntentAgent::assertNeverPrompted();
 })->with(['Pila ini?', 'Pila ini bala?', 'Pila?']);
 
@@ -436,7 +433,7 @@ test('a model-only clarification retains the original price intent after an ackn
 
     expect($selected['message'])->toContain('RAPOO WIRED OPTICAL USB MOUSE N100', 'PHP 125.00')->not->toContain('NX1600', 'PHP 100.00', '999.00');
     ChatbotIntentAgent::assertNeverPrompted();
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
 });
 
 test('natural partial-name clarifications retain the availability question and recheck stock', function (string $clarification) {
@@ -480,7 +477,7 @@ test('acknowledgements recheck product eligibility and retain the remaining choi
     $selected = $chat->respond('N100', null, $yes['context_token'], 'session');
     expect($selected['message'])->toContain('PHP 125.00')->not->toContain('NX1600');
     ChatbotIntentAgent::assertNeverPrompted();
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
 });
 
 test('acknowledgements cannot revive inactive product choices', function () {
@@ -526,7 +523,7 @@ test('a new explicit price question overrides a pending product selection', func
 
     expect($selected['message'])->toContain('AOC MS100 Mouse', 'PHP 222.00')->not->toContain('RAPOO');
     ChatbotIntentAgent::assertNeverPrompted();
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
 });
 
 test('product clarification choices respect expired session and user context boundaries', function (string $change) {

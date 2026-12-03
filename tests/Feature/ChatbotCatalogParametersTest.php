@@ -429,6 +429,7 @@ test('catalog filters reject exact named products outside requested family and a
 });
 
 test('branch budget interpretations accept distinct regional languages', function (string $message, string $language) {
+    config(['ai_integration.enabled' => true]);
     config(['ai_integration.gemini.max_calls' => 3, 'ai_integration.gemini.tokens_per_minute' => 60000]);
     ChatbotUnderstandingAgent::fake([catalogParameterIntent(['language' => $language, 'maximum_php' => 40000])])->preventStrayPrompts();
     $intent = app(ChatbotAiAdapter::class)->understand($message, []);

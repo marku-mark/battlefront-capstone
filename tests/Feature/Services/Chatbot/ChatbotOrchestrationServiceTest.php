@@ -28,11 +28,11 @@ use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Http;
 use Laravel\Ai\Exceptions\AiException;
 use Laravel\Ai\Exceptions\ProviderConnectionException;
-use Laravel\Ai\Prompts\AgentPrompt;
 
 use function Pest\Laravel\mock;
 
 test('categorizes before resolving context and resolves context before generating wording', function () {
+    config(['ai_integration.enabled' => true]);
     $context = [
         'products' => [[
             'id' => 1,
@@ -49,17 +49,17 @@ test('categorizes before resolving context and resolves context before generatin
     $adapter = mock(ChatbotAiAdapter::class);
     $categorizer->shouldReceive('execute')
         ->once()
-        ->with('Is the Aurelius Link Station available?', true)
+        ->with('Tell me about the Aurelius Link Station', true)
         ->globally()->ordered()
         ->andReturn(['category' => ChatbotQueryCategory::Product, 'choices' => []]);
     $productResolver->shouldReceive('execute')
         ->once()
-        ->with('Is the Aurelius Link Station available?')
+        ->with('Tell me about the Aurelius Link Station')
         ->globally()->ordered()
         ->andReturn($context);
-    $adapter->shouldReceive('generate')
+    $adapter->shouldReceive('grounded')
         ->once()
-        ->with('Is the Aurelius Link Station available?', $context)
+        ->with('Tell me about the Aurelius Link Station', $context, 'en', false)
         ->globally()->ordered()
         ->andReturn([
             'successful' => true,
@@ -80,7 +80,7 @@ test('categorizes before resolving context and resolves context before generatin
         new RenderChatbotFallback,
         new ClassifyChatbotInquiry,
         new ResolveChatbotRuleGuidance,
-    ))->respond("  Is the Aurelius Link Station\navailable?  ");
+    ))->respond("  Tell me about the Aurelius\nLink Station  ");
 
     expect(Arr::except($result, ['presentation']))->toBe([
         'category' => ChatbotQueryCategory::Product,
@@ -144,27 +144,10 @@ test('sends only matched catalog and Sagay inventory facts for a product inquiry
         'description' => 'Unrelated private product detail.',
     ]);
 
-    app(ChatbotOrchestrationService::class)->respond('Is the Aurelius Link Station available?');
+    $result = app(ChatbotOrchestrationService::class)->respond('Is the Aurelius Link Station available?');
 
-    $expectedContext = [
-        'products' => [[
-            'id' => $product->id,
-            'name' => 'Aurelius Link Station',
-            'description' => 'Outdoor networking unit',
-            'brand' => 'Helios Labs',
-            'category' => 'Networking',
-            'tags' => ['Field Ready'],
-            'price' => '12999.00',
-            'discount_price' => null,
-            'is_demo' => false,
-            'inventory' => ['quantity' => 7, 'status' => 'in_stock'],
-        ]],
-    ];
-    ChatbotResponseAgent::assertPrompted(function (AgentPrompt $prompt) use ($expectedContext): bool {
-        return str_contains($prompt->prompt, json_encode($expectedContext, JSON_THROW_ON_ERROR))
-            && ! str_contains($prompt->prompt, 'images/private-catalog-path.jpg')
-            && ! str_contains($prompt->prompt, 'Unrelated private product detail.');
-    });
+    expect($result['message'])->toContain('Aurelius Link Station', '7 available')->not->toContain('images/private-catalog-path.jpg', 'Unrelated private product detail.');
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 
@@ -184,24 +167,10 @@ test('sends only approved reference facts for the requested store', function () 
         'address' => 'Unrelated private branch detail.',
     ]);
 
-    app(ChatbotOrchestrationService::class)->respond('Where is the Sagay store?');
+    $result = app(ChatbotOrchestrationService::class)->respond('Where is the Sagay store?');
 
-    $expectedContext = [
-        'branches' => [[
-            'name' => 'Battlefront Computer Trading',
-            'city' => 'Sagay City',
-            'address' => 'Approved Sagay address',
-            'contact_number' => '0938 647 6046',
-            'email' => 'approved-store@example.test',
-            'operating_hours' => '08:00-18:00',
-        ]],
-    ];
-    ChatbotResponseAgent::assertPrompted(function (AgentPrompt $prompt) use ($expectedContext): bool {
-        return str_contains($prompt->prompt, json_encode($expectedContext, JSON_THROW_ON_ERROR))
-            && ! str_contains($prompt->prompt, 'is_operational')
-            && ! str_contains($prompt->prompt, '10.123456')
-            && ! str_contains($prompt->prompt, 'Unrelated private branch detail.');
-    });
+    expect($result['message'])->toContain('Approved Sagay address')->not->toContain('10.123456', 'Unrelated private branch detail.');
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 
@@ -217,10 +186,8 @@ test('localized San Carlos location replies use published details without intern
 
     $result = app(ChatbotOrchestrationService::class)->respond('asa inyong tindahan sa san carlos branch?');
 
-    expect($result['message'])->toBe($wording);
-    ChatbotResponseAgent::assertPrompted(fn (AgentPrompt $prompt): bool => str_contains($prompt->prompt, 'Carmona St., Brgy. V, San Carlos City')
-        && str_contains($prompt->prompt, '8:00 AM-6:00 PM')
-        && ! str_contains($prompt->prompt, 'is_operational'));
+    expect($result['message'])->toContain('Carmona St., Brgy. V, San Carlos City')->not->toContain('is_operational');
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 
@@ -381,18 +348,10 @@ test('passes explicitly named demo products to Gemini as unconfirmed samples', f
         'Do you have Samsung Sprint NVMe SSD available currently?',
     );
 
-    expect(Arr::except($result, ['presentation']))->toBe([
-        'category' => ChatbotQueryCategory::Product,
-        'message' => 'This is a demo listing; Battlefront stock is unconfirmed.',
-        'source' => 'gemini',
-    ]);
-    ChatbotResponseAgent::assertPrompted(function (AgentPrompt $prompt): bool {
-        return str_contains($prompt->prompt, '[DEMO] Samsung Sprint NVMe SSD')
-            && str_contains($prompt->prompt, '"is_demo":true')
-            && str_contains($prompt->prompt, 'Battlefront stock is unconfirmed.')
-            && str_contains($prompt->prompt, '"quantity":null')
-            && ! str_contains($prompt->prompt, '"quantity":15');
-    });
+    expect($result['category'])->toBe(ChatbotQueryCategory::Product)
+        ->and($result['source'])->toBe('fallback')
+        ->and($result['message'])->toContain('[DEMO] Samsung Sprint NVMe SSD', 'Battlefront stock is unconfirmed');
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 
@@ -435,7 +394,7 @@ test('returns the confirmed address after a provider connection failure', functi
         'message' => 'Sagay City: Address: Approved Sagay address.',
         'source' => 'fallback',
     ])->not->toContain('sensitive timeout detail');
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 

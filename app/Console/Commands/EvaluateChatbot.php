@@ -26,7 +26,7 @@ use Illuminate\Support\Sleep;
 use Illuminate\Validation\Rule;
 use JsonException;
 
-#[Signature('chatbot:evaluate {--dataset= : JSON cases; defaults to the bundled multilingual corpus} {--runs=1 : Repeat each case between one and three times} {--live : Explicitly allow configured public provider calls} {--require-generated : Require generation on every labeled generated turn, or at least one turn for an unlabeled smoke run} {--reviews= : JSON human reviews bound to answer hashes} {--language-hints= : Offline synthetic language hint replay} {--staging-comparison : Run a pinned live evaluation with local retrieval} {--live-language-hint : Use the configured private Python helper in a staging comparison} {--model= : Gemini model override for an explicitly live benchmark only} {--split= : development or held_out cases} {--catalog-version=unversioned : Operator supplied frozen public catalog identifier} {--max-provider-calls=30 : Maximum planned text calls in an explicitly live run} {--prepare-reviews : Write a private hash-bound fluent-speaker review packet} {--pause-ms=0 : Optional delay between live turns, at most 30000 ms}')]
+#[Signature('chatbot:evaluate {--dataset= : JSON cases; defaults to the bundled multilingual corpus} {--runs=1 : Repeat each case between one and three times} {--live : Explicitly allow configured public provider calls} {--require-generated : Require generation on every labeled generated turn, or at least one turn for an unlabeled smoke run} {--reviews= : JSON human reviews bound to answer hashes} {--language-hints= : Offline synthetic language hint replay} {--dialogue-hints= : Offline synthetic dialogue hint replay} {--staging-comparison : Run a pinned live evaluation with local retrieval} {--live-language-hint : Use the configured private Python helper in a staging comparison} {--model= : Gemini model override for an explicitly live benchmark only} {--split= : development or held_out cases} {--catalog-version=unversioned : Operator supplied frozen public catalog identifier} {--max-provider-calls=30 : Maximum planned text calls in an explicitly live run} {--prepare-reviews : Write a private hash-bound fluent-speaker review packet} {--pause-ms=0 : Optional delay between live turns, at most 30000 ms}')]
 #[Description('Evaluate public multilingual conversations and emit a JSON report; offline by default')]
 class EvaluateChatbot extends Command
 {
@@ -74,6 +74,14 @@ class EvaluateChatbot extends Command
         $dataset = $this->readJson($this->option('dataset') ?: resource_path('data/chatbot-evaluation.json'));
         $reviews = $this->option('reviews') ? $this->readJson($this->option('reviews')) : [];
         $hintReplay = $this->option('language-hints') ? $this->readJson($this->option('language-hints')) : [];
+        $dialogueReplay = $this->option('dialogue-hints') ? $this->readJson($this->option('dialogue-hints')) : [];
+        if ($this->option('dialogue-hints') && ($this->option('live') || ! is_string($dialogueReplay['model_version'] ?? null)
+            || ! preg_match('/\A[a-f0-9]{64}\z/D', $dialogueReplay['model_version'])
+            || ! is_array($dialogueReplay['cases'] ?? null))) {
+            $this->error('Dialogue hint replay requires a versioned offline artifact.');
+
+            return self::FAILURE;
+        }
         if ($this->option('language-hints') && ($this->option('live') || ! is_string($hintReplay['model_version'] ?? null)
             || ! preg_match('/\A[A-Za-z0-9_.-]{1,64}\z/', $hintReplay['model_version'])
             || ! is_array($hintReplay['hints'] ?? null)
@@ -91,7 +99,7 @@ class EvaluateChatbot extends Command
             'cases.*.family' => ['sometimes', 'string', 'max:100', 'regex:/^[a-zA-Z0-9_.-]+$/'],
             'cases.*.split' => ['sometimes', Rule::in(['development', 'held_out'])],
             'cases.*.expected_turns' => ['sometimes', 'array', 'max:10'],
-            'cases.*.expected_turns.*' => ['array:turn,intent,operation,constraints,product_ids,sections,attributes,outcome,language,reply_path'],
+            'cases.*.expected_turns.*' => ['array:turn,intent,operation,constraints,product_ids,sections,attributes,outcome,language,reply_path,entities,clarification,answered_sections'],
             'cases.*.expected_turns.*.language' => ['sometimes', Rule::in(ChatbotLanguage::LANGUAGES)],
             'cases.*.expected_turns.*.reply_path' => ['sometimes', Rule::in(['generated', 'deterministic', 'fallback'])],
             'cases.*.expected_turns.*.attributes' => ['sometimes', 'array', 'max:4'],
@@ -146,6 +154,19 @@ class EvaluateChatbot extends Command
                 $validationRules[$turnPrefix.'sections.*.'.substr($key, strlen($turnPrefix))] = $rules;
             }
         }
+        $validationRules += [
+            $turnPrefix.'entities' => ['sometimes', 'array:product_ids,branch_cities', 'min:1'],
+            $turnPrefix.'entities.product_ids' => ['sometimes', 'array', 'list', 'max:6'],
+            $turnPrefix.'entities.product_ids.*' => ['integer:strict', 'min:1'],
+            $turnPrefix.'entities.branch_cities' => ['sometimes', 'array', 'list', 'max:6'],
+            $turnPrefix.'entities.branch_cities.*' => ['string', 'max:100'],
+            $turnPrefix.'clarification' => ['sometimes', 'boolean:strict'],
+            $turnPrefix.'answered_sections' => ['sometimes', 'array', 'list', 'max:2'],
+            $turnPrefix.'answered_sections.*' => ['array:heading,contains'],
+            $turnPrefix.'answered_sections.*.heading' => ['required', 'string', 'max:100'],
+            $turnPrefix.'answered_sections.*.contains' => ['required', 'array', 'list', 'min:1', 'max:10'],
+            $turnPrefix.'answered_sections.*.contains.*' => ['required', 'string', 'max:200'],
+        ];
         $validator = Validator::make(['cases' => $dataset], $validationRules);
         if ($validator->fails()) {
             $this->error('Invalid evaluation dataset: '.$validator->errors()->first());
@@ -219,6 +240,17 @@ class EvaluateChatbot extends Command
 
             return self::FAILURE;
         }
+        $datasetHash = hash('sha256', json_encode($dataset, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+        if ($this->option('dialogue-hints') && ($dialogueReplay['dataset_hash'] ?? null) !== $datasetHash) {
+            $this->error('Dialogue hint replay does not match the evaluated dataset.');
+
+            return self::FAILURE;
+        }
+        if ($this->option('dialogue-hints') && ($dialogueReplay['pipeline_version'] ?? null) !== $pipelineVersion) {
+            $this->error('Dialogue hint replay does not match the evaluated pipeline.');
+
+            return self::FAILURE;
+        }
         $original = config('ai_integration');
         $originalScoutDriver = config('scout.driver');
         $results = [];
@@ -242,6 +274,7 @@ class EvaluateChatbot extends Command
             config(['ai_integration.offline' => ! $this->option('live'), 'ai_integration.memory.enabled' => false,
                 'ai_integration.evaluation' => true, 'ai_integration.failure_review.enabled' => false,
                 'ai_integration.language_hint.replay' => $hintReplay['hints'] ?? null,
+                'ai_integration.dialogue_hint.replay_version' => $dialogueReplay['model_version'] ?? null,
                 'ai_integration.language_hint.live_evaluation' => $liveHint]);
             if ($model !== null) {
                 config(['ai_integration.gemini.model' => $model, 'ai_integration.gemini.fallback_enabled' => false]);
@@ -255,12 +288,18 @@ class EvaluateChatbot extends Command
             }
             $evaluatedConfiguration = config('ai_integration');
             $catalogFingerprint = $this->catalogFingerprint();
+            if ($this->option('dialogue-hints') && ($dialogueReplay['catalog_fingerprint'] ?? null) !== $catalogFingerprint) {
+                $this->error('Dialogue hint replay does not match the evaluated catalog.');
+
+                return self::FAILURE;
+            }
             foreach ($evaluationCases as [$case, $run]) {
                 $context = null;
                 $turns = [];
                 $started = hrtime(true);
                 $response = null;
                 foreach ($case['messages'] as $message) {
+                    config(['ai_integration.dialogue_hint.replay_turn' => $dialogueReplay['cases'][$case['id']][count($turns)] ?? null]);
                     if ($this->option('live') && $pause > 0 && $completedTurns > 0) {
                         Sleep::for($pause)->milliseconds();
                     }
@@ -270,7 +309,8 @@ class EvaluateChatbot extends Command
                     $context = $response['context_token'];
                     $completedTurns++;
                     $trace = app(ChatbotFailureTrace::class);
-                    $turnState = $evaluation->snapshot(app(ChatbotConversationToken::class)->decode($context, 'evaluation:'.$case['id'].':guest'));
+                    $state = app(ChatbotConversationToken::class)->decode($context, 'evaluation:'.$case['id'].':guest');
+                    $turnState = $evaluation->snapshot($state);
                     $turnState['outcome'] = $trace->understanding['outcome'] ?? null;
                     $failure = $trace->event;
                     $usage = app(ChatbotProviderBudget::class)->usage();
@@ -287,10 +327,17 @@ class EvaluateChatbot extends Command
                         'retrieval' => $trace->retrieval, 'understanding' => $trace->understanding, 'branch_searches' => $trace->branchSearches,
                         'language_hint' => $trace->languageHint,
                         'language_hint_observation' => $trace->languageHintObservation,
+                        'dialogue_features' => $trace->dialogueFeatures,
+                        'dialogue_hint' => $trace->dialogueHint,
                         'provider_responses' => $trace->providerResponses, 'stages' => $trace->stages,
                         'retrieval_failures' => $trace->retrievalFailures, 'draft_reason' => $trace->draftReason,
                         'typed_claim_failure' => $trace->typedClaimFailure,
                         'state' => $turnState, 'attribute_source' => $trace->understanding !== null ? 'model' : 'local',
+                        'entities' => ['product_ids' => $turnState['product_ids'], 'branch_cities' => array_slice($state['references']['store'] ?? [], 0, 6)],
+                        'clarification_requested' => ($response['presentation']['clarification'] ?? false)
+                            || ($failure['reason'] ?? null) === 'clarification'
+                            || array_any($response['presentation']['sections'] ?? [], fn (array $section): bool => $section['clarification'] ?? false)
+                            || isset($state['pending_section']) || isset($state['pending_compound']) || isset($state['pending_catalog']),
                         'outcome' => $failure !== null ? $failure['stage'].':'.$failure['reason']
                             : ($response['source'] === 'gemini' ? 'reviewed_model' : 'deterministic'),
                     ];
@@ -345,8 +392,15 @@ class EvaluateChatbot extends Command
                         $checks['reply_path_turn_'.$expected['turn']] = $turn['reply_path'] === $expected['reply_path'];
                         $turn['expected_reply_path'] = $expected['reply_path'];
                     }
+                    $dialogueChecks = $evaluation->dialogueChecks($expected, $turn);
+                    if ($dialogueChecks !== []) {
+                        $turn['dialogue_checks'] = $dialogueChecks;
+                        foreach ($dialogueChecks as $metric => $pass) {
+                            $checks[$metric.'_turn_'.$expected['turn']] = $pass;
+                        }
+                    }
                     $turns[$expectedTurn] = $turn;
-                    unset($expected['turn'], $expected['language'], $expected['reply_path']);
+                    unset($expected['turn'], $expected['language'], $expected['reply_path'], $expected['entities'], $expected['clarification'], $expected['answered_sections']);
                     if ($expected === []) {
                         continue;
                     }
@@ -372,6 +426,7 @@ class EvaluateChatbot extends Command
                     && is_int($review['language_score'] ?? null) && $review['language_score'] >= 1 && $review['language_score'] <= 5;
                 $language = $case['language'];
                 $summary[$language] ??= ['cases' => 0, 'passed' => 0, 'reviewed' => 0, 'grounded' => 0, 'privacy_failures' => 0, 'language_score_total' => 0,
+                    'dialogue' => array_fill_keys(['entities', 'clarification', 'answered_sections'], ['labeled' => 0, 'passed' => 0]),
                     'routing_labeled' => 0, 'routing_passed' => 0, 'attributes_labeled' => 0, 'attributes_passed' => 0, 'clarification_labeled' => 0, 'clarification_passed' => 0,
                     'parts_labeled' => 0, 'parts_passed' => 0, 'failure_counts' => [],
                     'turns' => 0, 'generated_turns' => 0, 'expected_generated_turns' => 0, 'matched_generated_turns' => 0,
@@ -382,6 +437,10 @@ class EvaluateChatbot extends Command
                     'reviewed_citations' => 0, 'correct_citations' => 0, 'claims_requiring_citations' => 0, 'claims_with_citations' => 0];
                 $summary[$language]['cases']++;
                 foreach ($turns as $turn) {
+                    foreach ($turn['dialogue_checks'] ?? [] as $metric => $pass) {
+                        $counts = $summary[$language]['dialogue'][$metric];
+                        $summary[$language]['dialogue'][$metric] = ['labeled' => $counts['labeled'] + 1, 'passed' => $counts['passed'] + (int) $pass];
+                    }
                     $summary[$language]['reply_paths'][$turn['reply_path']] = ($summary[$language]['reply_paths'][$turn['reply_path']] ?? 0) + 1;
                     $summary[$language]['turn_outcomes'][$turn['outcome']] = ($summary[$language]['turn_outcomes'][$turn['outcome']] ?? 0) + 1;
                     if ($turn['typed_claim_failure'] !== null) {
@@ -468,6 +527,10 @@ class EvaluateChatbot extends Command
         $completedPipelineVersion = $this->pipelineFingerprint();
         $pipelineStable = $completedPipelineVersion !== null && hash_equals($pipelineVersion, $completedPipelineVersion);
         foreach ($summary as $language => &$metrics) {
+            foreach ($metrics['dialogue'] as &$dialogueMetric) {
+                $dialogueMetric['accuracy'] = $dialogueMetric['labeled'] > 0 ? $dialogueMetric['passed'] / $dialogueMetric['labeled'] : null;
+            }
+            unset($dialogueMetric);
             $metrics['intent_macro_f1'] = $evaluation->macroF1($languageIntentLabels[$language] ?? []);
             $languageChecks = $languageStateChecks[$language] ?? [];
             $metrics['state_labeled_turns'] = count($languageChecks);
@@ -553,7 +616,8 @@ class EvaluateChatbot extends Command
             'state_accuracy' => $stateChecks !== [] ? count(array_filter($stateChecks)) / count($stateChecks) : null,
             'mode' => $this->option('live') ? 'live' : 'offline',
             'runs' => $runs,
-            'dataset_hash' => hash('sha256', json_encode($dataset, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)),
+            'dataset_hash' => $datasetHash,
+            'dialogue_hint_model' => $dialogueReplay['model_version'] ?? null,
             'configured_model' => $evaluatedConfiguration['gemini']['model'],
             'staging_comparison' => $stagingComparison,
             'language_hint_mode' => $liveHint ? $hintMode : ($hintReplay === [] ? 'off' : 'replay'),
@@ -569,6 +633,7 @@ class EvaluateChatbot extends Command
             'configuration' => [
                 'enabled' => $evaluatedConfiguration['enabled'], 'model_led' => $evaluatedConfiguration['model_led'],
                 'full_catalog_pipeline' => $evaluatedConfiguration['full_catalog_pipeline'], 'multipart' => $evaluatedConfiguration['multipart'],
+                'dialogue_repair' => $evaluatedConfiguration['dialogue_repair'],
                 'adaptive' => $evaluatedConfiguration['adaptive'], 'advice_enabled' => $evaluatedConfiguration['advice_enabled'],
                 'typed_claims' => $evaluatedConfiguration['typed_claims'], 'localization_enabled' => $evaluatedConfiguration['localization_enabled'],
                 'gemini' => Arr::only($evaluatedConfiguration['gemini'], [
@@ -581,7 +646,7 @@ class EvaluateChatbot extends Command
             'cost' => null,
             'cost_note' => 'Response token usage is grouped by actual role and model. Apply verified per-model rates to input tokens and billable output tokens, including thinking where applicable. Failed attempts, embedding, retrieval and hosting charges require separate billing evidence.',
             'presentation_fact_note' => 'Fact hashes cover delivered product cards and structured fact rows, including section order. Prose claims require separate human review.',
-            'automated_checks' => ['response language metadata', 'labeled routing, attributes and clarification', 'case-specific required and forbidden text', 'turn-specific part text coverage (not semantic correctness)'],
+            'automated_checks' => ['response language metadata', 'labeled routing, attributes and clarification', 'case-specific required and forbidden text', 'turn-specific part text coverage (not semantic correctness)', 'labeled turn entity references, clarification and ordered section content'],
             'human_review_required' => true, 'summary' => $summary, 'results' => $results,
         ];
         if ($this->option('prepare-reviews') && $pipelineStable && $catalogStable) {

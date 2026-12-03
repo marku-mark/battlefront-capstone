@@ -74,3 +74,9 @@ After empty catalog results, discovery/recommendation refinements search the mat
 
 ## Keep personal support local in every chatbot mode
 The approved chatbot privacy correction supersedes any earlier guidance allowing Gemini on owned-order replies. Screen mixed requests before external inference, and render personal order, shipment, payment, return and refund facts only through ownership-checked Laravel resolvers. Keep private references in identity-bound 15-minute tokens, exclude them from durable memory, and never replay a prior raw message to a provider. Retain the seven-day maximum and keep pruning after memory is disabled. Failure review captures metadata by default, with sanitized samples separately opted in.
+
+## Revalidate remembered catalog constraints before provider use
+Keep remembered dialogue state local by default. Model-led understanding may forward only published branch names and eligible catalog brands, supported language and catalog enum values, bounded price and capacity values, and minimized public use-case terms. Validate model-rewritten search queries for private and sensitive content before they can reach retrieval. Preserve the original screened current-message wording for negation and multilingual understanding.
+
+## Keep Python dialogue suggestions advisory
+Send only fixed public cue IDs, topic labels, language and a reference count bucket after Laravel privacy and choice checks. Keep identity-bound state, current facts and answer decisions in Laravel. Staging observation records aggregate outcomes without applying suggestions. Apply suggestions only to fingerprinted offline replay until reviewed quality and staging latency support a separate rollout decision.

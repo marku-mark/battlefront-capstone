@@ -14,7 +14,10 @@ use Laravel\Ai\Exceptions\AiException;
 use Laravel\Ai\Exceptions\ProviderConnectionException;
 use Laravel\Ai\Exceptions\RateLimitedException;
 
-beforeEach(fn () => Http::preventStrayRequests());
+beforeEach(function () {
+    config(['ai_integration.enabled' => true]);
+    Http::preventStrayRequests();
+});
 
 test('uncertain merchant wording uses one classifier call and deterministic live facts', function () {
     Branch::factory()->create(['city' => 'Sagay City', 'operating_hours' => '9 AM to 5 PM']);

@@ -30,7 +30,7 @@ test('provider outage returns only the requested confirmed branch information', 
         ->assertOk()->assertJsonPath('source', 'fallback')
         ->assertJsonPath('message', 'Sagay City: Phone: 0938 647 6046. Email: battlefrontcomputertrading@gmail.com.');
 
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
 });
 
 test('provider outage preserves unavailable branch fields', function () {
@@ -41,7 +41,7 @@ test('provider outage preserves unavailable branch fields', function () {
     $this->postJson(route('chatbot.store'), ['message' => 'How can I contact the Escalante store?'])
         ->assertJsonPath('message', 'Escalante City: Phone: unavailable. Email: unavailable.');
 
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
 });
 
 test('provider outage asks for a branch instead of choosing one', function () {
@@ -89,7 +89,7 @@ test('provider outage returns catalog price and preserves demo notice', function
     $this->postJson(route('chatbot.store'), ['message' => 'What is the price of Aurelius Mouse?'])
         ->assertJsonPath('source', 'fallback')->assertJsonPath('message', $expected);
 
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
 })->with([
     'real' => ['Aurelius Mouse', "Aurelius Mouse.\nListed price: PHP 1,200.00.\nDiscount price: PHP 1,000.00."],
     'demo' => ['[DEMO] Aurelius Mouse', "[DEMO] Aurelius Mouse.\nDemo item only; listed prices are samples and Battlefront stock is unconfirmed.\nListed price: PHP 1,200.00.\nDiscount price: PHP 1,000.00."],
@@ -107,7 +107,7 @@ test('provider outage distinguishes unknown stock from zero stock', function (?i
         ->assertJsonPath('source', 'fallback');
 
     expect($response->json('message'))->toContain($expected);
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
 })->with([
     'unknown' => [null, 'Sagay stock information is unavailable.'],
     'zero' => [0, 'Currently out of stock at Sagay.'],
@@ -179,7 +179,7 @@ test('fallback conversation follow ups retrieve current stock and respect deacti
 
     expect($second['message'])->toContain('Currently out of stock at Sagay.');
     expect($third['message'])->toContain("I couldn't find a matching product");
-    ChatbotResponseAgent::assertPromptedTimes(2);
+    ChatbotResponseAgent::assertNeverPrompted();
 });
 
 test('confirmed timeout still returns configured operating hours', function () {
@@ -194,7 +194,7 @@ test('confirmed timeout still returns configured operating hours', function () {
         ->assertJsonPath('source', 'fallback')
         ->assertJsonPath('message', 'Sagay City: Operating hours: 8:00 AM–6:00 PM.');
 
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
 });
 
 test('blank approved knowledge never becomes an empty customer reply after provider failure', function () {

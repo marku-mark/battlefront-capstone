@@ -4,7 +4,11 @@ namespace App\Services\Chatbot;
 
 use App\Actions\Chatbot\CategorizeChatbotQuery;
 use App\Actions\Chatbot\ClassifyChatbotInquiry;
+use App\Actions\Chatbot\Context\ResolveChatbotRuleGuidance;
+use App\Actions\Chatbot\Context\ResolveFaqContext;
+use App\Actions\Chatbot\Context\ResolveOrderContext;
 use App\Actions\Chatbot\Context\ResolveProductContext;
+use App\Actions\Chatbot\Context\ResolveStoreContext;
 use App\Actions\Chatbot\MatchChatbotKnowledge;
 use App\Actions\Chatbot\RenderChatbotFallback;
 use App\Actions\Chatbot\RouteChatbotQuery;
@@ -32,7 +36,7 @@ class ChatbotConversation
         private ChatbotMemory $memory = new ChatbotMemory,
     ) {}
 
-    /** @return array{message: string, source: string, context_token: string|null, language: string, presentation: array<string, mixed>} */
+    /** @return array{message: string, source: string, context_token: string|null, language: string, presentation: array<string, mixed>, retain_in_browser: bool, context_status?: 'stale'} */
     public function respond(string $message, ?User $customer, ?string $token, string $contextScope, ?string $choiceToken = null): array
     {
         $subject = $contextScope.':'.($customer?->getKey() ?? 'guest');
@@ -44,6 +48,8 @@ class ChatbotConversation
         $trace = app(ChatbotFailureTrace::class);
         $trace->reset();
         $started = hrtime(true);
+        $budget = app(ChatbotProviderBudget::class);
+        $budget->beginConversation();
         try {
             [$response, $state] = app(MatchChatbotKnowledge::class)->withinTurn(
                 fn (): array => $this->respondWithPresentation($message, $customer, $token, $subject, $choiceState),
@@ -52,6 +58,12 @@ class ChatbotConversation
             $trace->record('application_error', 'application');
             app(ChatbotFailureRecorder::class)->capture($message, '', $this->language->select($message), [], (int) ((hrtime(true) - $started) / 1_000_000));
             throw $exception;
+        } finally {
+            $budget->finishConversation(
+                (int) ((hrtime(true) - $started) / 1_000_000),
+                $response['source'] ?? 'failed',
+                str_starts_with($contextScope, 'api:') ? 'mobile' : 'web',
+            );
         }
         app(ChatbotFailureRecorder::class)->capture($message, $response['message'], $response['language'], $state['references']['product'] ?? [], (int) ((hrtime(true) - $started) / 1_000_000));
 
@@ -59,7 +71,7 @@ class ChatbotConversation
     }
 
     /** @param array<string, mixed>|null $choiceState
-     * @return array{0: array{message: string, source: string, context_token: string|null, language: string, presentation: array<string, mixed>}, 1: array<string, mixed>}
+     * @return array{0: array{message: string, source: string, context_token: string|null, language: string, presentation: array<string, mixed>, retain_in_browser: bool, context_status?: 'stale'}, 1: array<string, mixed>}
      */
     private function respondWithPresentation(string $message, ?User $customer, ?string $token, string $subject, ?array $choiceState): array
     {
@@ -68,8 +80,20 @@ class ChatbotConversation
         if ($choiceState !== null && isset($currentState['language_preference'])) {
             $state['language_preference'] = $currentState['language_preference'];
         }
-        $response = $this->respondToMessage($message, $customer, $state, $subject);
+        $response = $this->respondToMessage($message, $customer, $state, $subject, $choiceState === null);
         $responseState = $this->tokens->decode($response['context_token'], $subject);
+        if ($this->memory->enabled($subject)
+            && (($currentState === [] && $this->tokens->isDurableReference($token, $subject))
+                || ($responseState === [] && $this->tokens->isDurableReference($response['context_token'], $subject)))) {
+            $response['context_status'] = 'stale';
+        }
+        $boundary = app(ClassifyChatbotInquiry::class);
+        $response['retain_in_browser'] = ($state['active'] ?? null) !== 'order'
+            && ($responseState['active'] ?? null) !== 'order'
+            && empty($state['references']['order'])
+            && empty($responseState['references']['order'])
+            && ! $boundary->containsSensitiveInput($message)
+            && ! $boundary->isPrivateSupport($message);
         $response['language'] ??= $responseState['language'] ?? $this->language->select($message);
         $response['presentation'] ??= app(ChatbotPresentation::class)->build([
             'message' => $response['message'],
@@ -94,6 +118,7 @@ class ChatbotConversation
             }
         }
         if (isset($responseState['product_clarification']) && $response['presentation']['choices'] === []) {
+            $response['presentation']['clarification'] = true;
             foreach ($this->products->clarificationChoices($responseState['references']['product'] ?? []) as $product) {
                 $response['presentation']['choices'][] = ['label' => $product['name'], 'question' => $product['name']];
             }
@@ -134,7 +159,7 @@ class ChatbotConversation
     /** @param array<string, mixed> $state
      * @return array{message: string, source: string, context_token: string|null, language?: string, presentation?: array<string, mixed>|null}
      */
-    private function respondToMessage(string $message, ?User $customer, array $state, string $subject): array
+    private function respondToMessage(string $message, ?User $customer, array $state, string $subject, bool $allowDialogueHint): array
     {
         if ($this->chatbot->containsSensitiveInput($message)) {
             $language = $state['language_preference'] ?? $this->language->select($message, $state['language'] ?? null);
@@ -143,7 +168,48 @@ class ChatbotConversation
             return ['message' => $result['message'], 'source' => $result['source'], 'context_token' => null, 'language' => $language];
         }
 
-        $rephrase = preg_match('/^(?:please )?(?:explain (?:that|it)(?: more)? simply|say (?:that|it) again|rephrase(?: that)?|simplify(?: that)?)[.!?]*$/iu', trim($message)) === 1;
+        $explicitLanguage = $this->language->explicit($message);
+        if ($explicitLanguage !== null) {
+            $state['language_preference'] = $explicitLanguage;
+        }
+        $currentLanguage = $this->language->detect($message);
+        $repeatPattern = '/^(?:please )?(?:explain (?:that|it)(?: more)? simply|say (?:that|it) again|rephrase(?: that)?|simplify(?: that)?)[.!?]*$/iu';
+        if (config('ai_integration.dialogue_repair')) {
+            $originalQuery = $this->language->withoutLanguageRequest($message);
+            $selectedLanguage = $state['language_preference'] ?? $currentLanguage ?? $state['language'] ?? 'en';
+            $topic = $this->publicResumeTopic($originalQuery);
+            $hint = $allowDialogueHint && $topic === null && preg_match($repeatPattern, $originalQuery) !== 1
+                ? app(ChatbotDialogueHint::class)->suggest($originalQuery, $state, $selectedLanguage) : null;
+            $operation = $hint['operation'] ?? null;
+            $topic ??= $operation === 'resume_topic' ? $hint['topic'] : null;
+            $resume = $topic === null ? null : $this->resumePublicTopic($topic, $state);
+            if ($resume !== null) {
+                $state = $resume;
+                $state['language'] = $selectedLanguage;
+                $message = 'Say it again';
+            } elseif ($operation === 'repeat_active' && $this->rephraseQuestion($state) !== null) {
+                $state['language'] = $selectedLanguage;
+                $message = 'Say it again';
+            } else {
+                $state = $this->rememberInterruptedTopic($message, $state);
+            }
+            if ($operation === 'clarify_product' || ($resume !== null && $state['active'] === 'product'
+                && count($state['references']['product'] ?? []) > 1)) {
+                $choices = $this->products->clarificationChoices($state['references']['product'] ?? []);
+                if (count($choices) > 1) {
+                    $state['language'] = $selectedLanguage;
+                    $state['references']['product'] = array_column($choices, 'id');
+                    $state['product_clarification'] = $state['product_reply_intent'] ?? 'details';
+
+                    return $this->fallback($this->fallbackRenderer->productClarification(array_column($choices, 'name')), $state, $subject);
+                }
+                if ($resume !== null) {
+                    $state['references']['product'] = array_column($choices, 'id');
+                }
+            }
+        }
+
+        $rephrase = preg_match($repeatPattern, $this->language->withoutLanguageRequest($message)) === 1;
         if ($rephrase) {
             $message = $this->rephraseQuestion($state);
             if ($message === null) {
@@ -153,12 +219,8 @@ class ChatbotConversation
 
         $privateSupport = app(ClassifyChatbotInquiry::class)->isPrivateSupport($message);
         $offScope = $this->categorizer->isOffScopeCommand($message);
-        $explicitLanguage = $this->language->explicit($message);
-        if ($explicitLanguage !== null) {
-            $state['language_preference'] = $explicitLanguage;
-        }
         $languageHint = null;
-        $state['language'] = $state['language_preference'] ?? ($rephrase ? ($state['language'] ?? null) : $this->language->detect($message))
+        $state['language'] = $state['language_preference'] ?? $currentLanguage ?? ($rephrase ? ($state['language'] ?? null) : null)
             ?? ($languageHint = $privateSupport || $offScope ? null : app(ChatbotLanguageHint::class)->suggest($message, $state))
             ?? $this->language->select($message, $state['language'] ?? null);
         app(ChatbotFailureTrace::class)->languageHint = $languageHint;
@@ -173,6 +235,13 @@ class ChatbotConversation
             $context = $preference === null ? null : $this->tokens->encode(['language' => $preference, 'language_preference' => $preference], $subject, persist: false);
 
             return ['message' => $result['message'], 'source' => $result['source'], 'context_token' => $context, 'language' => $state['language']];
+        }
+
+        if (config('ai_integration.dialogue_repair')) {
+            $choices = $this->router->execute($message)['choices'];
+            if (count($choices) >= 2) {
+                return $this->respondToIndependentTopics($choices, $customer, $state, $subject);
+            }
         }
 
         $branchAvailability = app(ChatbotBranchAvailability::class);
@@ -383,6 +452,9 @@ class ChatbotConversation
         }
 
         $acknowledged = $this->language->isAcknowledgement($message);
+        if (config('ai_integration.dialogue_repair') && preg_match('/^(?:thanks|thank you|salamat|salamat gid|salamat po)[.!\s]*$/iu', $message) === 1) {
+            return $this->fallback("You're welcome.", $state, $subject);
+        }
         if (preg_match('/^(?:hi|hello|hey|thanks|thank you|salamat|salamat gid|salamat po)[.!\s]*$/iu', $message) === 1) {
             return $this->fallback('Hello! Ask me about a Battlefront product, your order, or store information.', $state, $subject);
         }
@@ -516,11 +588,7 @@ class ChatbotConversation
                 }
             } elseif ($category === ChatbotQueryCategory::Store) {
                 $state['references']['store'] = array_slice(array_column($context['branches'], 'city'), 0, 5);
-                $state['store_intent'] = match (true) {
-                    preg_match('/\b(?:hours|open|close|time)\b/iu', $this->language->canonical($message)) === 1 => 'opening hours',
-                    preg_match('/\b(?:contact|phone|email|telephone)\b/iu', $this->language->canonical($message)) === 1 => 'contact information',
-                    default => 'location',
-                };
+                $state['store_intent'] = $this->storeReplyIntent($message);
             } elseif ($category === ChatbotQueryCategory::Order) {
                 $canonical = $this->language->canonical($message);
                 $state['order_reply_intent'] = match (true) {
@@ -630,6 +698,199 @@ class ChatbotConversation
         };
     }
 
+    /** @param array<string, string> $choices
+     * @param array<string, mixed> $state
+     * @return array{message: string, source: string, context_token: string, presentation: array<string, mixed>} */
+    private function respondToIndependentTopics(array $choices, ?User $customer, array $state, string $subject): array
+    {
+        $sections = [];
+        $messages = [];
+        $language = $state['language'];
+        $boundary = app(ClassifyChatbotInquiry::class);
+        $branchAvailability = app(ChatbotBranchAvailability::class);
+        $resumable = $state['resumable_topics'] ?? [];
+        $unresolved = [];
+
+        foreach (array_slice($choices, 0, 2, preserve_keys: true) as $topic => $question) {
+            $category = ChatbotQueryCategory::from(Str::before($topic, ':'));
+            $branchStock = in_array($category, [ChatbotQueryCategory::Product, ChatbotQueryCategory::Store], true)
+                && $branchAvailability->supports($question);
+            if ($branchStock) {
+                $category = ChatbotQueryCategory::Product;
+            }
+            $rule = $boundary->execute($question)['rule_topic'];
+            $orderReferences = [];
+            if ($category === ChatbotQueryCategory::Order) {
+                preg_match_all('/\bbf[\s\W_]*0*(\d+)\b/iu', $question, $matches);
+                $orderReferences = array_unique($matches[1]);
+            }
+            $context = match ($category) {
+                ChatbotQueryCategory::Product => $branchStock
+                    ? $branchAvailability->localContext($question, localOnly: true)
+                    : $this->products->execute($question, localOnly: true),
+                ChatbotQueryCategory::Store => app(ResolveStoreContext::class)->execute($question),
+                ChatbotQueryCategory::Faq => $rule === null
+                    ? app(ResolveFaqContext::class)->execute($question, $language, allowSemantic: false)
+                    : app(ResolveChatbotRuleGuidance::class)->execute($rule),
+                ChatbotQueryCategory::Order => ['orders' => $customer !== null && count($orderReferences) === 1
+                    ? app(ResolveOrderContext::class)->execute($customer, $question)['orders'] : []],
+                default => [],
+            };
+            $fallback = match ($category) {
+                ChatbotQueryCategory::Order => $customer === null
+                    ? 'Please sign in with a customer account to check order status.'
+                    : (count($orderReferences) === 1 ? "I couldn't find a matching order in your account."
+                        : 'Please provide one BF order reference from your order history.'),
+                ChatbotQueryCategory::Product => 'I could not verify a matching product. Please include its name or model.',
+                default => 'Approved information for that question is currently unavailable.',
+            };
+            $text = $category === ChatbotQueryCategory::Order && $context['orders'] === []
+                ? null
+                : $this->fallbackRenderer->execute($category, $question, $context);
+            if ($text === null && ($category === ChatbotQueryCategory::Product
+                || ($category === ChatbotQueryCategory::Order && $customer !== null && count($orderReferences) !== 1))) {
+                $context['clarification'] = $fallback;
+            }
+            $missing = $text === null;
+            $text ??= $fallback;
+            $text = app(ChatbotLocalizedResponse::class)->text($text, $language);
+            $heading = app(ChatbotLocalizedResponse::class)->text(match ($category) {
+                ChatbotQueryCategory::Product => 'Product information',
+                ChatbotQueryCategory::Store => 'Store information',
+                ChatbotQueryCategory::Order => 'Order status',
+                default => 'Support guidance',
+            }, $language);
+            $presenter = app(ChatbotPresentation::class);
+            $section = ['heading' => $heading, ...$presenter->build(
+                ['category' => $category, 'message' => $text], $context, $question, $customer, $language,
+            )];
+            if ($missing && $category !== ChatbotQueryCategory::Order) {
+                $unresolved[$category->value] = true;
+                if (($state['unresolved_topics'][$category->value] ?? false) && Branch::query()->published()->exists()
+                    && ! in_array('branches', array_column($section['actions'], 'kind'), true)) {
+                    $section['actions'][] = ['kind' => 'branches', 'label' => $presenter->label('branches', $language)];
+                }
+            }
+            $sections[] = $section;
+            $messages[] = $heading."\n".$text;
+            $snapshot = match (true) {
+                $category === ChatbotQueryCategory::Product && ($context['products'] ?? []) !== [] => [
+                    'references' => ['product' => array_slice(array_column($context['products'], 'id'), 0, 6)],
+                    'product_reply_intent' => $this->catalogReplyIntent($question),
+                ],
+                $category === ChatbotQueryCategory::Store && count($context['branches']) === 1 => [
+                    'references' => ['store' => array_column($context['branches'], 'city')],
+                    'store_intent' => $this->storeReplyIntent($question),
+                ],
+                $category === ChatbotQueryCategory::Faq && count($context['knowledge'] ?? []) === 1 => [
+                    'faq_question' => $context['knowledge'][0]['question_pattern'],
+                ],
+                default => [],
+            };
+            if ($snapshot !== []) {
+                unset($resumable[$category->value]);
+                $resumable[$category->value] = [
+                    ...$snapshot,
+                    'expires_at' => now()->addMinutes(15)->timestamp,
+                ];
+            }
+        }
+
+        unset($state['active'], $state['pending'], $state['references'], $state['catalog_constraints'], $state['model_constraints'],
+            $state['component_references'], $state['multipart_sections'], $state['pending_catalog'], $state['pending_compound'],
+            $state['pending_section'], $state['pending_clarification'], $state['product_clarification']);
+        $state['resumable_topics'] = array_slice($resumable, -2, preserve_keys: true);
+        if ($unresolved === []) {
+            unset($state['unresolved_topics']);
+        } else {
+            $state['unresolved_topics'] = $unresolved;
+        }
+        $presentation = ['intro' => '', 'sections' => $sections];
+        if (count($choices) > 2) {
+            $followUp = app(ChatbotLocalizedResponse::class)->text('Please send the remaining questions separately.', $language);
+            $messages[] = $followUp;
+            $presentation['follow_up'] = $followUp;
+        }
+        $reply = $this->fallback(implode("\n\n", $messages), $state, $subject);
+        $reply['presentation'] = $presentation;
+
+        return $reply;
+    }
+
+    /** @param array<string, mixed> $state
+     * @return array<string, mixed> */
+    private function rememberInterruptedTopic(string $message, array $state): array
+    {
+        $active = $state['active'] ?? null;
+        if (! in_array($active, ['product', 'store', 'faq'], true)) {
+            return $state;
+        }
+
+        $next = app(ClassifyChatbotInquiry::class)->execute($message)['category']->value;
+
+        return $next === $active || $next === 'unsupported' ? $state : $this->suspendPublicTopic($state);
+    }
+
+    /** @param array<string, mixed> $state
+     * @return array<string, mixed> */
+    private function suspendPublicTopic(array $state): array
+    {
+        $active = $state['active'] ?? null;
+        $hasProductReferences = $active === 'product' && ($state['references']['product'] ?? []) !== [];
+        if (! in_array($active, ['product', 'store', 'faq'], true)
+            || (! $hasProductReferences && $this->rephraseQuestion($state) === null)) {
+            return $state;
+        }
+
+        $topics = $state['resumable_topics'] ?? [];
+        unset($topics[$active]);
+        $snapshot = [
+            ...array_intersect_key($state, array_flip([
+                'product_reply_intent', 'store_intent', 'faq_question', 'model_constraints', 'catalog_constraints',
+            ])),
+            'references' => array_intersect_key($state['references'] ?? [], [$active => true]),
+            'expires_at' => now()->addMinutes(15)->timestamp,
+        ];
+        unset($snapshot['model_constraints']['search_query']);
+        $topics[$active] = $snapshot;
+        $state['resumable_topics'] = array_slice($topics, -2, preserve_keys: true);
+
+        return $state;
+    }
+
+    private function publicResumeTopic(string $message): ?string
+    {
+        if (! preg_match('/^(?:back to|resume|return to|balik sa|balik ta sa|bumalik sa|balik tayo sa) (?:the |my |na |ang )?(product|produkto|catalog|branch|store|tindahan|faq)(?: question)?[?.!]*$/iu', trim($message), $match)) {
+            return null;
+        }
+
+        return match (strtolower($match[1])) {
+            'catalog', 'produkto' => 'product',
+            'branch', 'tindahan' => 'store',
+            default => strtolower($match[1]),
+        };
+    }
+
+    /** @param array<string, mixed> $state
+     * @return array<string, mixed>|null */
+    private function resumePublicTopic(string $topic, array $state): ?array
+    {
+        $saved = $state['resumable_topics'][$topic] ?? null;
+        if ($saved === null || ($saved['expires_at'] ?? 0) <= now()->timestamp) {
+            return null;
+        }
+
+        unset($saved['expires_at'], $state['resumable_topics'][$topic]);
+        if (($state['active'] ?? null) !== $topic) {
+            $state = $this->suspendPublicTopic($state);
+        }
+        unset($state['pending'], $state['pending_catalog'], $state['model_constraints'], $state['catalog_constraints'],
+            $state['pending_clarification'], $state['multipart_sections'], $state['pending_compound'], $state['pending_section'],
+            $state['product_clarification'], $state['component_references']);
+
+        return [...$state, ...$saved, 'active' => $topic];
+    }
+
     private function catalogReplyIntent(string $message): string
     {
         $canonical = $this->language->canonical($message);
@@ -638,6 +899,17 @@ class ChatbotConversation
             preg_match('/\b(?:price|cost|how much)\b/iu', $canonical) === 1 => 'price',
             preg_match('/\b(?:available|availability|stock)\b/iu', $canonical) === 1 => 'availability',
             default => 'details',
+        };
+    }
+
+    private function storeReplyIntent(string $message): string
+    {
+        $canonical = $this->language->canonical($message);
+
+        return match (true) {
+            preg_match('/\b(?:hours|open|close|time)\b/iu', $canonical) === 1 => 'opening hours',
+            preg_match('/\b(?:contact|phone|email|telephone)\b/iu', $canonical) === 1 => 'contact information',
+            default => 'location',
         };
     }
 

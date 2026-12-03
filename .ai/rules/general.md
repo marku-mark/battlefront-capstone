@@ -21,3 +21,6 @@ EXT-84 lists only products currently ready under the shared EXT-42 monthly prepa
 
 ## Exclude generated data from Vite watching
 Keep storage directories (including public storage links), bootstrap/cache, .codex and graphify-out out of server.watch. CPU profiling traced Windows SSR transport timeouts to watcher setup for 40k storage files. Keep SSR enabled; test that application sources remain watched and that a fresh SSR warm-up completes. A manual optimizeDeps dependency list is not required.
+
+## Keep plans and handoffs in the project archive
+Follow the Plan and Handoff Archive section in the root AGENTS.md for every task with a plan. Keep a single plan.md and handoff.md pair under docs/plans/ in the primary repository, and read and update that pair when resuming or handing off the task.

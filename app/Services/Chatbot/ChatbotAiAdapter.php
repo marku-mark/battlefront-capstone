@@ -38,10 +38,11 @@ class ChatbotAiAdapter
     public function understand(string $message, array $publicState, bool $requiresReviewedDraft = false): ?array
     {
         app(ChatbotFailureTrace::class)->understanding = null;
-        if (config('ai_integration.offline') || $this->isPrivateInput($message)) {
+        $publicMessage = $this->publicMessage($message);
+        if ($publicMessage === null) {
             return null;
         }
-        $prompt = $this->preparePrompt(mb_substr($message, 0, 1000), $publicState);
+        $prompt = $this->preparePrompt($publicMessage, $publicState);
         $agent = config('ai_integration.multipart') ? new ChatbotMultipartUnderstandingAgent : new ChatbotUnderstandingAgent;
         $budget = app(ChatbotProviderBudget::class);
         $started = hrtime(true);
@@ -107,6 +108,10 @@ class ChatbotAiAdapter
                 return $this->rejectUnderstanding($budget, $started, $timeout, $reason, $providerMs);
             }
 
+            if ($this->isPrivateInput($data['search_query'])) {
+                return $this->rejectUnderstanding($budget, $started, $timeout, 'invalid_fields', $providerMs);
+            }
+
             if ($data['branch'] !== '' && mb_stripos($message, $data['branch']) === false
                 && mb_strtolower($data['branch']) !== mb_strtolower($publicState['constraints']['branch'] ?? '')) {
                 return $this->rejectUnderstanding($budget, $started, $timeout, 'ungrounded_branch', $providerMs);
@@ -120,12 +125,16 @@ class ChatbotAiAdapter
                 $part = [...$defaults, ...$part];
                 $partValidator = Validator::make($part, $rules);
                 if (array_diff(array_keys($part), array_keys($rules)) !== [] || $partValidator->fails()
-                    || app(ChatbotOrchestrationService::class)->containsSensitiveInput($part['search_query'] ?? '')
+                    || ($part['intent'] !== 'private' && $this->isPrivateInput($part['search_query']))
                     || ($part['branch'] !== '' && mb_stripos($message, $part['branch']) === false
                         && mb_strtolower($part['branch']) !== mb_strtolower($publicState['constraints']['branch'] ?? ''))) {
                     return $this->rejectUnderstanding($budget, $started, $timeout, 'invalid_part', $providerMs);
                 }
-                $validatedParts[] = $partValidator->validated();
+                $validated = $partValidator->validated();
+                if ($validated['intent'] === 'private') {
+                    $validated['search_query'] = '';
+                }
+                $validatedParts[] = $validated;
             }
 
             $overflow = $overflow || count($validatedParts) > 2;
@@ -181,7 +190,8 @@ class ChatbotAiAdapter
      */
     public function grounded(string $message, array $context, string $language = 'en', bool $scopeChecked = false): array
     {
-        if (config('ai_integration.offline') || $this->isPrivateInput($message) || array_key_exists('orders', $context)) {
+        $publicMessage = $this->publicMessage($message);
+        if ($publicMessage === null || array_key_exists('orders', $context)) {
             return ['successful' => false, 'text' => null, 'failure' => 'offline'];
         }
         $renderer = app(ChatbotGroundedResponse::class);
@@ -225,7 +235,7 @@ class ChatbotAiAdapter
             $facts = [];
         }
         $message = ! $typed && (config('ai_integration.model_led') || config('ai_integration.full_catalog_pipeline'))
-            ? mb_substr($message, 0, 1000)
+            ? $publicMessage
             : app(PublicChatbotQuery::class)->minimize($message);
         $message = $message !== '' ? $message : 'product information';
         $promptContext = ['evidence' => $evidence, 'intent' => $intent, ...$facts];
@@ -518,7 +528,8 @@ class ChatbotAiAdapter
     /** @return array{outcome: string, category: string, intent: string, language: string}|null */
     public function classify(string $message, bool $requiresReviewedDraft = false, bool $extendedTurn = false): ?array
     {
-        if (config('ai_integration.offline') || $this->isPrivateInput($message)) {
+        $publicMessage = $this->publicMessage($message);
+        if ($publicMessage === null) {
             return null;
         }
         $agent = new ChatbotIntentAgent;
@@ -528,20 +539,15 @@ class ChatbotAiAdapter
         $providerMs = null;
         $reason = 'invalid_classification';
         try {
-            if (config('ai_integration.enabled')) {
-                $message = app(PublicChatbotQuery::class)->minimize($message);
-                if ($message === '') {
-                    return null;
-                }
+            $allowed = [];
+            foreach (ChatbotIntentAgent::INTENTS as $intent => $definition) {
+                $allowed[$definition['category']][] = $intent;
             }
-            $allowed = ChatbotIntentAgent::INTENTS;
-            if (config('ai_integration.enabled')) {
-                $allowed = [];
-                foreach (ChatbotIntentAgent::INTENTS as $intent => $definition) {
-                    $allowed[$definition['category']][] = $intent;
-                }
+            $query = app(PublicChatbotQuery::class)->minimize($publicMessage);
+            if ($query === '') {
+                return null;
             }
-            $prompt = $this->preparePrompt($message, ['allowed_intents' => $allowed]);
+            $prompt = $this->preparePrompt($query, ['allowed_intents' => $allowed]);
             $providerStarted = hrtime(true);
             $response = $this->promptWithFallback(
                 $agent,
@@ -549,7 +555,7 @@ class ChatbotAiAdapter
                 'scope',
                 min($agent->timeout(), config('ai_integration.adaptive') ? 4 : $agent->timeout(), $budget->remainingSeconds()),
                 $requiresReviewedDraft ? 2 : 0,
-                singleAttempt: ! $extendedTurn && ! config('ai_integration.enabled'),
+                singleAttempt: ! $extendedTurn && (int) config('ai_integration.gemini.max_calls', 1) === 1,
             );
             $providerMs = (int) ((hrtime(true) - $providerStarted) / 1_000_000);
             if ($response === null) {
@@ -610,7 +616,7 @@ class ChatbotAiAdapter
      */
     public function generate(string $prompt, array $context, string $language = 'en'): array
     {
-        if (config('ai_integration.offline') || $this->isPrivateInput($prompt) || array_key_exists('orders', $context)) {
+        if (! $this->providerEnabled() || $this->isPrivateInput($prompt) || array_key_exists('orders', $context)) {
             return ['successful' => false, 'text' => null, 'failure' => 'offline'];
         }
         $preparedPrompt = $this->preparePrompt($prompt, $context);
@@ -669,6 +675,24 @@ class ChatbotAiAdapter
         $boundary = app(ClassifyChatbotInquiry::class);
 
         return $boundary->containsSensitiveInput($message) || $boundary->isPrivateSupport($message);
+    }
+
+    private function providerEnabled(): bool
+    {
+        return (bool) config('ai_integration.enabled') && ! config('ai_integration.offline');
+    }
+
+    private function publicMessage(string $message): ?string
+    {
+        if (! $this->providerEnabled()) {
+            return null;
+        }
+
+        $publicText = preg_replace('/(?![\n\r\t])[\p{Cf}\p{Cc}]/u', '', $message);
+
+        return $publicText === null || trim($publicText) === '' || $this->isPrivateInput($publicText)
+            ? null
+            : mb_substr($publicText, 0, 1000);
     }
 
     /** @return array{failure: string, status: int|null} */

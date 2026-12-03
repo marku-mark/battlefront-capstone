@@ -258,14 +258,16 @@ class ChatbotPresentation
         return $matched && preg_match('/^(?:[\s,;.!:•-]|\b(?:and|kag|ug|og|at)\b)*$/iu', $plain) === 1;
     }
 
-    /** @param array<string, mixed> $presentation
+    /**
+     * @param  array{intro?: string, products?: array<int, array<string, mixed>>, choices?: array<int, array<string, mixed>>, ...<string, mixed>}  $presentation
      * @return array<string, mixed>
      */
     public function finalize(array $presentation, string $language): array
     {
         if (($presentation['products'] ?? []) !== []) {
-            $products = collect($presentation['products'])->unique('id')->values()->all();
-            $intro = $this->withoutProductFields($presentation['intro'], $products, $language);
+            $products = array_values(collect($presentation['products'])->unique('id')->all());
+            $intro = $this->withoutProductFields($presentation['intro'] ?? '', $products, $language);
+            $intro = $this->withoutRepeatedStockEvidence($intro, $products, $language);
             $intro = preg_replace('/(?:^|\R)\s*(?:[-*•]|\d+[.)])\s*$/u', '', $intro) ?? $intro;
             $presentation['intro'] = $this->uniqueParagraphs($intro) ?: $this->catalogOpening($language);
             $presentation['products'] = $products;
@@ -289,6 +291,36 @@ class ChatbotPresentation
         $presentation['choices'] = collect($presentation['choices'] ?? [])->unique('question')->values()->all();
 
         return $presentation;
+    }
+
+    /** @param list<array<string, mixed>> $products */
+    private function withoutRepeatedStockEvidence(string $intro, array $products, string $language): string
+    {
+        $quantityLabel = 'Available quantity: ';
+        $localizedLabel = app(ChatbotLocalizedResponse::class)->text($quantityLabel, $language);
+        $labels = array_unique(array_map(fn (string $label): string => trim($label), [$quantityLabel, $localizedLabel]));
+        $repeated = [];
+
+        foreach (array_column($products, 'stock') as $stock) {
+            if (preg_match('/^(.+)\h+[—–-]\h+([0-9]+)\h+(?:ang\h+)?available$/iu', $stock, $match) !== 1) {
+                continue;
+            }
+            $repeated[] = Str::lower(Str::squish($stock));
+            foreach ($labels as $label) {
+                $status = Str::lower(Str::squish($match[1]));
+                $quantity = Str::lower(Str::squish($label.' '.$match[2]));
+                $repeated[] = $status.'. '.$quantity;
+                $repeated[] = $status.' '.$quantity;
+            }
+        }
+
+        return implode("\n\n", array_filter(preg_split('/\R\h*\R/u', $intro) ?: [], function (string $paragraph) use ($repeated): bool {
+            $plain = str_replace('**', '', $paragraph);
+            $plain = preg_replace('/^\h*(?:[-*•]|\d+[.)])\h+/mu', '', $plain) ?? $plain;
+            $plain = preg_replace('/\h*:\h*/u', ': ', $plain) ?? $plain;
+
+            return ! in_array(rtrim(Str::lower(Str::squish($plain)), '.!'), $repeated, true);
+        }));
     }
 
     private function uniqueParagraphs(string $text, string $alreadyShown = ''): string

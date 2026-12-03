@@ -117,23 +117,15 @@ test('guessed project quotas do not block text requests when disabled', function
     $budget->releaseTurn();
 });
 
-test('legacy answer generation uses one Gemini attempt on provider limits', function () {
+test('disabled legacy generation spends no provider attempts', function () {
     config(['ai_integration.enabled' => false]);
-    $seen = [];
-    ChatbotResponseAgent::fake(function (string $prompt, mixed $attachments, mixed $provider, string $model) use (&$seen): string {
-        $seen[] = $model;
-        if ($model === 'gemini-3.5-flash-lite') {
-            throw RateLimitedException::forProvider('gemini');
-        }
-
-        return 'Verified public wording.';
-    })->preventStrayPrompts();
+    ChatbotResponseAgent::fake([])->preventStrayPrompts();
 
     $result = app(ChatbotAiAdapter::class)->generate('Public product information', ['products' => []]);
 
-    expect($result)->toBe(['successful' => false, 'text' => null, 'failure' => 'rate_limited']);
-    expect($seen)->toBe(['gemini-3.5-flash-lite']);
-    expect(app(ChatbotProviderBudget::class)->usage()['calls'])->toBe(1);
+    expect($result)->toBe(['successful' => false, 'text' => null, 'failure' => 'offline']);
+    expect(app(ChatbotProviderBudget::class)->usage()['calls'])->toBe(0);
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 

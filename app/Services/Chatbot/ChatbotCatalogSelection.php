@@ -17,7 +17,7 @@ class ChatbotCatalogSelection
     /** @param array<string, mixed> $intent
      * @param  array<string, mixed>  $state
      * @return CatalogContext */
-    public function select(string $message, array $intent, array $state = []): array
+    public function select(string $message, array $intent, array $state = [], bool $localOnly = false): array
     {
         $previous = $state['model_constraints'] ?? [];
         $intent = ['branch' => '', 'availability' => 'any', ...$intent];
@@ -197,7 +197,7 @@ class ChatbotCatalogSelection
             $localIds = array_map('intval', $local->modelKeys());
             $rankings = [$localIds];
             $extreme = $price['sort'] !== null;
-            if (! $extreme && ! isset($intent['other_than_brand'])
+            if (! $localOnly && ! $extreme && ! isset($intent['other_than_brand'])
                 && (config('ai_integration.full_catalog_pipeline') || $intent['intent'] === 'recommendation' || $intent['use_case'] !== '' || $local->isEmpty())) {
                 $semanticFilters = ['product_role' => $constraints['product_role']];
                 if (in_array($intent['category_key'], ['laptop', 'desktop'], true)) {
@@ -211,7 +211,9 @@ class ChatbotCatalogSelection
             $provenance = array_combine(array_slice(['lexical_sql', 'qdrant', 'neo4j'], 0, count($rankings)), $rankings);
             $filterQuery = app(CatalogSearchIntent::class)->resolve($query) === null
                 ? (in_array($intent['category_key'], ['laptop', 'desktop'], true) ? $intent['category_key'] : ($category ?: '')) : $query;
-            $current = $extreme ? $local : $this->catalog->chatbotCandidates($filterQuery, $constraints, $candidateIds);
+            $current = $extreme || $candidateIds === [] || ($candidateIds === $localIds && $filterQuery === $query)
+                ? $local
+                : $this->catalog->chatbotCandidates($filterQuery, $constraints, $candidateIds);
             $scores = [];
             foreach ($rankings as $list) {
                 foreach ($list as $rank => $id) {

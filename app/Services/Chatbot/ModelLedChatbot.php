@@ -94,7 +94,7 @@ class ModelLedChatbot
                     $publicProducts[] = ['name' => $previous[$id]->name];
                 }
             }
-            $publicConstraints = array_intersect_key($state['model_constraints'] ?? [], array_flip(['category_key', 'product_role', 'brand', 'capacity', 'use_case', 'excluded_brands', 'price', 'branch', 'availability', 'intent']));
+            $publicConstraints = app(PublicChatbotQuery::class)->rememberedConstraints($state['model_constraints'] ?? []);
             $public = ['language' => $language, 'language_preference' => $state['language_preference'] ?? null, 'products' => $publicProducts, 'constraints' => $publicConstraints];
             $intent = $this->resolvePendingCpuClarification($message, $state);
             if ($intent === null) {

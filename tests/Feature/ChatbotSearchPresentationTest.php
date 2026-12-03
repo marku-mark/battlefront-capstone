@@ -8,12 +8,38 @@ use App\Models\Branch;
 use App\Models\Category;
 use App\Models\Product;
 use App\Repositories\Catalog\CatalogSearch;
+use App\Repositories\Catalog\ProductCatalogRepository;
 use App\Services\Chatbot\ChatbotConversation;
 use App\Services\Chatbot\ChatbotConversationToken;
 use App\Services\Chatbot\ChatbotLanguage;
 use App\Services\Chatbot\ChatbotPresentation;
 use App\Services\Chatbot\PublicChatbotQuery;
 use App\Services\Chatbot\SemanticCatalogCandidates;
+
+test('chatbot discovery distinguishes provider outage, empty matches, and filtered candidates', function () {
+    $category = Category::factory()->create(['name' => 'Printer']);
+    $available = Product::factory()->for($category)->available()->create(['name' => 'PRINTER EPSON L3210']);
+    $inactive = Product::factory()->for($category)->create(['name' => 'PRINTER CANON G3010', 'is_active' => false]);
+    $this->mock(CatalogSearch::class)->shouldReceive('matchingIds')->times(5)
+        ->andReturn(null, null, [], [$inactive->id], [$available->id]);
+    $catalog = app(ProductCatalogRepository::class);
+
+    $outage = $catalog->chatbotDiscovery('printer', useProvider: true);
+    expect($outage['provider'])->toBe('unavailable')
+        ->and($outage['products']->modelKeys())->toBe([$available->id]);
+
+    $alreadySearched = $catalog->chatbotDiscovery('printer', useProvider: true, localAlreadySearched: true);
+    expect($alreadySearched['provider'])->toBe('unavailable')
+        ->and($alreadySearched['products'])->toBeEmpty();
+
+    expect($catalog->chatbotDiscovery('printer', useProvider: true)['provider'])->toBe('empty')
+        ->and($catalog->chatbotDiscovery('printer', useProvider: true)['provider'])->toBe('filtered')
+        ->and($catalog->chatbotDiscovery('printer', useProvider: true)['provider'])->toBe('matched');
+
+    $local = $catalog->chatbotDiscovery('printer', useProvider: false);
+    expect($local['provider'])->toBe('not_attempted')
+        ->and($local['products']->modelKeys())->toBe([$available->id]);
+});
 
 test('an earlier Hiligaynon price choice resumes its original RAM search with current facts', function () {
     config(['scout.driver' => 'null', 'ai_integration.memory.enabled' => true, 'ai_integration.localization_enabled' => true]);
@@ -598,6 +624,31 @@ test('final product replies render repeated explanations and follow-up prompts o
         ->and(substr_count($text, $prompt))->toBe(1)
         ->and(substr_count($text, $next))->toBe(1);
 });
+
+test('product sections remove standalone stock evidence already displayed by their cards', function (string $language, string $status, string $quantityLabel, string $inventoryStatus, int $quantity) {
+    config(['ai_integration.localization_enabled' => true]);
+    $formatter = app(ChatbotPresentation::class);
+    $stockEvidence = "{$status}.\n{$quantityLabel}: {$quantity}.";
+    $distinctContent = "{$status}. Confirm motherboard compatibility before buying.";
+    $intro = "Here are the matching options.\n\n{$stockEvidence}\n\n{$distinctContent}";
+    $section = $formatter->build([
+        'category' => ChatbotQueryCategory::Product, 'message' => $intro, 'source' => 'gemini',
+    ], ['products' => [
+        ['id' => 7, 'name' => 'Atlas CPU', 'price' => '900.00', 'inventory' => ['status' => $inventoryStatus, 'quantity' => $quantity]],
+        ['id' => 8, 'name' => 'Orion CPU', 'price' => '1600.00', 'inventory' => ['status' => 'in_stock', 'quantity' => 30]],
+    ]], 'do you have CPUs?', null, $language);
+
+    $reply = $formatter->finalize(['sections' => [$section]], $language);
+
+    expect($reply['sections'][0]['intro'])->toBe("Here are the matching options.\n\n{$distinctContent}")
+        ->and($reply['sections'][0]['products'][0]['stock'])->toStartWith("{$status} — {$quantity}")
+        ->and($formatter->plainText($reply, ''))->not->toContain($quantityLabel.':');
+})->with([
+    ['en', 'In stock at Sagay', 'Available quantity', 'in_stock', 17],
+    ['ceb', 'Gamay na lang ang stock sa Sagay', 'Kadaghanon nga available', 'low_stock', 1],
+    ['tl', 'Walang stock sa Sagay', 'Bilang na available', 'out_of_stock', 0],
+    ['hil', 'May stock sa Sagay', 'Kadamuon nga available', 'in_stock', 42],
+]);
 
 test('plain factual model listings do not repeat cards while explanations remain', function (string $listing) {
     $presentation = app(ChatbotPresentation::class)->build([

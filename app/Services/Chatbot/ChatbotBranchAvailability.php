@@ -71,9 +71,9 @@ class ChatbotBranchAvailability
 
     /** @param array<string, mixed> $state
      * @return array<string, mixed> */
-    public function localContext(string $message, array $state = []): array
+    public function localContext(string $message, array $state = [], bool $localOnly = false): array
     {
-        return app(ChatbotCatalogSelection::class)->select(app(ChatbotLanguage::class)->canonical($message), $this->localIntent($message, $state), $state);
+        return app(ChatbotCatalogSelection::class)->select(app(ChatbotLanguage::class)->canonical($message), $this->localIntent($message, $state), $state, $localOnly);
     }
 
     /** @param array<string, mixed> $state

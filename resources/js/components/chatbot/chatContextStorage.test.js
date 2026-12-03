@@ -9,20 +9,21 @@ import {
     safePresentation,
 } from './chatContextStorage.js';
 
-test('transcript restores messages and draft only within its identity and original expiry', () => {
+test('transcript restores classified replies within their identity and original expiry', () => {
     const browser = storage();
     const now = Date.now();
     writeChatTranscript(
         browser,
         'guest-a',
         {
-            messages: [{ role: 'assistant', content: 'Hello' }],
+            messages: [{ role: 'assistant', content: 'Hello', retain: true }],
             draft: 'SSD',
             isOpen: true,
         },
         now + 60000,
     );
-    assert.equal(readChatTranscript(browser, 'guest-a', now).draft, 'SSD');
+    assert.equal(readChatTranscript(browser, 'guest-a', now).messages[0].content, 'Hello');
+    assert.equal(readChatTranscript(browser, 'guest-a', now).draft, undefined);
     assert.equal(readChatTranscript(browser, 'guest-a', now + 60000), null);
     writeChatTranscript(
         browser,
@@ -52,34 +53,29 @@ test('unsafe actions and malformed presentation arrays are discarded', () => {
     assert.deepEqual(presentation.choices, []);
 });
 
-test('saved drafts and customer messages omit submitted secrets while keeping public replies', () => {
+test('only complete server-approved exchanges survive a reload', () => {
     const browser = storage();
     const now = Date.now();
-    writeChatTranscript(
-        browser,
-        'customer-a',
-        {
-            messages: [
-                { role: 'customer', content: 'My OTP is 123456' },
-                {
-                    role: 'assistant',
-                    content: 'Contact store@example.test for help.',
-                },
-            ],
-            draft: 'password: sample123',
-            pending: true,
-            isOpen: true,
-        },
-        now + 60000,
-    );
+    writeChatTranscript(browser, 'customer-a', {
+        messages: [
+            { role: 'customer', content: 'My OTP is 123456', retain: false },
+            { role: 'assistant', content: 'Private order BF-123', retain: false },
+            { role: 'customer', content: 'Unclassified' },
+            { role: 'customer', content: 'How do I contact the store?', retain: true },
+            { role: 'assistant', content: 'Contact store@example.test.', retain: true },
+        ],
+        draft: 'password: sample123',
+        pending: true,
+        isOpen: true,
+    }, now + 60000);
+
     const saved = readChatTranscript(browser, 'customer-a', now);
-    assert.equal(saved.draft, '');
-    assert.ok(!saved.messages[0].content.includes('123456'));
-    assert.equal(
-        saved.messages[1].content,
-        'Contact store@example.test for help.',
-    );
-    assert.equal(saved.pending, true);
+    assert.deepEqual(saved.messages.map(({ content }) => content), [
+        'How do I contact the store?',
+        'Contact store@example.test.',
+    ]);
+    assert.equal(saved.draft, undefined);
+    assert.equal(saved.pending, undefined);
     assert.equal(saved.isOpen, true);
 });
 
@@ -110,64 +106,31 @@ test('oversized and corrupted transcripts are cleared and denied storage remains
     assert.equal(readChatTranscript(denied, 'guest'), null);
 });
 
-test('sensitive drafts and rejected customer questions are sanitized on save and legacy restoration', () => {
-    const examples = [
-        'My API token is sk-testabcdefghijklmnop',
-        'My password is swordfish',
-        'Card number 4111 1111 1111 1111',
-        'Card number 4111-1111-1111-1111',
-        'Kontrasenyas ko abc123',
-        'Senha nako abc123',
-        'My OTP is 123456',
-        'access_token: synthetic-value',
-        'internal note: private-value',
-        'Bearer synthetic-token',
-        'payment-proofs/private.png',
-        'payment_proof_path: private.png',
-        'person@example.test',
-        '+63 917 123 4567',
-        '0917-123-4567',
-        'AIzaabcdefghijklmnop',
-    ];
-    for (const [index, question] of examples.entries()) {
-        for (const legacy of [false, true]) {
-            const browser = storage();
-            const now = Date.now();
-            const snapshot = {
-                messages: [
-                    { role: 'customer', content: question, presentation: { intro: question } },
-                    { role: 'assistant', content: 'Please remove sensitive information.' },
-                ],
-                draft: question,
-                isOpen: true,
-            };
-            if (legacy) {
-                browser.setItem('battlefront_chat_transcript', JSON.stringify({
-                    ...snapshot, version: 1, identity: 'customer-a', expiresAt: now + 60000,
-                }));
-            } else {
-                writeChatTranscript(browser, 'customer-a', snapshot, now + 60000);
-            }
-            const saved = readChatTranscript(browser, 'customer-a', now);
-            assert.equal(saved.draft, '', `example ${index}, legacy ${legacy}`);
-            assert.equal(saved.messages[0].content, 'Question omitted from saved history for privacy.');
-            assert.equal(saved.messages[0].presentation, null);
-            assert.equal(saved.messages[1].content, 'Please remove sensitive information.');
-            assert.equal(saved.expiresAt, now + 60000);
-            assert.ok(!browser.getItem('battlefront_chat_transcript').includes(question));
-        }
-    }
+test('legacy transcript and continuation without server approval are cleared', () => {
+    const browser = storage();
+    const now = Date.now();
+    browser.setItem('battlefront_chat_transcript', JSON.stringify({
+        version: 1, identity: 'customer-a', expiresAt: now + 60000,
+        messages: [{ role: 'assistant', content: 'Private payment status' }],
+        draft: 'My delivery address is synthetic',
+    }));
+    browser.setItem('battlefront_chat_context', JSON.stringify({
+        identity: 'customer-a', token: 'legacy-token', expiresAt: now + 60000,
+    }));
+    assert.equal(readChatTranscript(browser, 'customer-a', now), null);
+    assert.equal(readChatContext(browser, 'customer-a', now), null);
+    assert.equal(browser.entries.size, 0);
 });
 
-test('public product questions and general password guidance retain their drafts and history', () => {
+test('classified product and general support messages restore without draft text', () => {
     for (const question of ['DDR5 6000 MHz under PHP 5000', 'How do I reset my password?', 'Do you accept cards?', 'Atlas SSD 1TB']) {
         const browser = storage();
         const now = Date.now();
         writeChatTranscript(browser, 'guest', {
-            messages: [{ role: 'customer', content: question }], draft: question,
+            messages: [{ role: 'customer', content: question, retain: true }], draft: question,
         }, now + 60000);
         const saved = readChatTranscript(browser, 'guest', now);
-        assert.equal(saved.draft, question);
+        assert.equal(saved.draft, undefined);
         assert.equal(saved.messages[0].content, question);
     }
 });
@@ -190,7 +153,7 @@ test('reload restores only an opaque token for the same identity before expiry',
         'encrypted-context',
     );
     const saved = JSON.parse([...browser.entries.values()][0]);
-    assert.deepEqual(Object.keys(saved), ['identity', 'token', 'expiresAt']);
+    assert.deepEqual(Object.keys(saved), ['version', 'identity', 'token', 'expiresAt']);
     assert.equal(saved.expiresAt, 901000);
     assert.equal(readChatContext(browser, 'session-a', 901000), null);
     assert.equal(browser.entries.size, 0);
@@ -272,7 +235,7 @@ test('transcript keeps a section choice token with its own original expiry', () 
         choices: [{ label: 'Any price', question: 'Any price' }],
     };
     writeChatTranscript(browser, 'guest-a', {
-        messages: [{ role: 'assistant', content: 'Matches', presentation: { intro: '', sections: [section] } }],
+        messages: [{ role: 'assistant', content: 'Matches', retain: true, presentation: { intro: '', sections: [section] } }],
         draft: 'SSD',
     }, now + 60000);
 

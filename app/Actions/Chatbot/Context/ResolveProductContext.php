@@ -82,7 +82,7 @@ class ResolveProductContext
      * @return array{resolution: 'matched'|'needs_details'|'not_found', products: list<array<string, mixed>>,
      *     search_query?: string, clarification?: string, price_selection?: array<string, mixed>, selection_constraints?: array<string, mixed>}
      */
-    public function execute(string $message, ?string $semanticMessage = null): array
+    public function execute(string $message, ?string $semanticMessage = null, bool $localOnly = false): array
     {
         $price = app(ChatbotPriceIntent::class)->resolve($message);
         $broad = preg_match('/^\s*(?:what products (?:do you have|are available)|what do you (?:sell|have)|browse (?:the )?catalog|(?:cheapest|most expensive) (?:products|items)(?: including accessories)?)\s*[?.!]*$/iu', $message) === 1;
@@ -94,7 +94,7 @@ class ResolveProductContext
                 'intent' => 'discovery', 'category_key' => $category, 'search_query' => $price['query'],
                 'product_mentions' => $mentions, 'reference' => 'new', 'position' => 0, 'maximum_php' => null,
                 'excluded_brands' => [], 'brand' => '', 'capacity' => '', 'use_case' => '',
-            ]);
+            ], localOnly: $localOnly);
 
             return ['resolution' => $selection['products'] === [] ? 'not_found' : 'matched', ...$selection];
         }
@@ -107,11 +107,12 @@ class ResolveProductContext
         $shortSearch = $this->isShortSearch($message);
         if (! $requiresReasoning && ($shortSearch || $useCatalogIntent)) {
             $search = $useCatalogIntent ? $catalogQuery : $message;
-            $useProvider = config('scout.driver') === 'algolia';
+            $useProvider = ! $localOnly && config('scout.driver') === 'algolia';
             $preferLocal = $shortSearch && $useCatalogIntent && app(CatalogSearchIntent::class)->resolveStandalone($message) !== null;
-            $matches = $this->products->chatbotSearch($search, useProvider: $useProvider && ! $preferLocal);
-            if ($useProvider && $matches->isEmpty()) {
-                $matches = $this->products->chatbotSearch($search, useProvider: $preferLocal);
+            $discovery = $this->products->chatbotDiscovery($search, useProvider: $useProvider && ! $preferLocal);
+            $matches = $discovery['products'];
+            if ($useProvider && $matches->isEmpty() && $discovery['provider'] !== 'unavailable') {
+                $matches = $this->products->chatbotDiscovery($search, useProvider: $preferLocal, localAlreadySearched: $preferLocal)['products'];
             }
             if ($matches->isNotEmpty()) {
                 if (config('ai_integration.enabled')) {
@@ -154,7 +155,7 @@ class ResolveProductContext
 
         $semanticDiscovery = $namedProducts->isEmpty()
             && preg_match('/\b(?:for|gaming|office|editing|streaming|affordable|budget|cheap|barato|work|recommend|suggest)\b/iu', $semanticMessage ?? $message) === 1;
-        if (($products->isEmpty() || $semanticDiscovery) && config('ai_integration.enabled') && config('ai_integration.qdrant.enabled')) {
+        if (! $localOnly && ($products->isEmpty() || $semanticDiscovery) && config('ai_integration.enabled') && config('ai_integration.qdrant.enabled')) {
             $ids = app(SemanticCatalogCandidates::class)->ids($semanticMessage ?? $message);
             $semanticProducts = $this->products->chatbotSemanticMatches($ids, $catalogFallback ?? ($reasoningProducts !== null ? $catalogQuery : null));
             $scores = [];

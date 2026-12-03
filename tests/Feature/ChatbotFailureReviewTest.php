@@ -1,7 +1,6 @@
 <?php
 
 use App\Ai\Agents\ChatbotEvidenceAgent;
-use App\Ai\Agents\ChatbotResponseAgent;
 use App\Ai\Agents\ChatbotUnderstandingAgent;
 use App\Ai\Agents\ChatbotValidationAgent;
 use App\Models\Product;
@@ -19,9 +18,10 @@ beforeEach(function () {
 });
 
 test('failure review stores aggregate metadata when sample capture is disabled', function () {
+    config(['ai_integration.enabled' => true]);
     config(['ai_integration.failure_review.samples_enabled' => false]);
     Product::factory()->available()->create(['name' => 'Biostar H610M Motherboard']);
-    ChatbotResponseAgent::fake(fn () => throw new AiException)->preventStrayPrompts();
+    ChatbotEvidenceAgent::fake(fn () => throw new AiException)->preventStrayPrompts();
 
     $this->postJson('/chatbot', ['message' => 'Biostar H610M Motherboard?'])
         ->assertOk()->assertJsonPath('source', 'fallback');
@@ -31,8 +31,9 @@ test('failure review stores aggregate metadata when sample capture is disabled',
 });
 
 test('provider degradation stores an encrypted sanitized sample and leaves public responses unchanged', function () {
+    config(['ai_integration.enabled' => true]);
     $product = Product::factory()->available()->create(['name' => 'BIOSTAR H610M Motherboard']);
-    ChatbotResponseAgent::fake(fn () => throw new AiException('DO NOT STORE RAW EXCEPTION'))->preventStrayPrompts();
+    ChatbotEvidenceAgent::fake(fn () => throw new AiException('DO NOT STORE RAW EXCEPTION'))->preventStrayPrompts();
 
     $response = $this->postJson('/chatbot', ['message' => 'meron po kayo BIOSTAR H610M Motherboard?'])->assertOk()->assertJsonPath('source', 'fallback');
 
@@ -57,7 +58,7 @@ test('recording resets between turns and does not classify successful determinis
 
     expect($before)->toBeGreaterThan(0);
     expect(DB::table('chatbot_failure_events')->sum('occurrences'))->toBe($before);
-    ChatbotResponseAgent::assertNeverPrompted();
+    ChatbotEvidenceAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 
@@ -120,8 +121,9 @@ test('named out of stock answers are successful fallback replies and are not fai
 });
 
 test('mobile failures use the same private capture boundary', function () {
+    config(['ai_integration.enabled' => true]);
     Product::factory()->available()->create(['name' => 'Atlas SSD']);
-    ChatbotResponseAgent::fake(fn () => throw new AiException('offline'))->preventStrayPrompts();
+    ChatbotEvidenceAgent::fake(fn () => throw new AiException('offline'))->preventStrayPrompts();
 
     $response = $this->postJson('/api/v1/chatbot', ['message' => 'Price of Atlas SSD?'])->assertOk();
 

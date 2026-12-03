@@ -15,7 +15,6 @@ use GuzzleHttp\Exception\NetworkTimeoutException;
 use GuzzleHttp\Psr7\Request;
 use Illuminate\Support\Facades\Http;
 use Laravel\Ai\Exceptions\AiException;
-use Laravel\Ai\Prompts\AgentPrompt;
 
 beforeEach(function () {
     Http::preventStrayRequests();
@@ -71,21 +70,18 @@ test('mobile chatbot uses shared product store and FAQ context with the resource
 
     $response = $this->post('/api/v1/chatbot', ['message' => $message])
         ->assertOk()->assertJsonCount(1)
-        ->assertJsonCount(5, 'data')
-        ->assertJsonPath('data.source', $topic === 'faq' ? 'fallback' : 'gemini');
+        ->assertJsonCount(6, 'data')
+        ->assertHeader('Cache-Control', 'no-store, private')
+        ->assertJsonPath('data.source', 'fallback')
+        ->assertJsonPath('data.retain_in_browser', true);
     if ($topic === 'product') {
         $response->assertJsonPath('data.presentation.products.0.name', 'Aurelius Mouse');
-        expect($response->json('data.message'))->toContain('Approved answer.', 'Product name: Aurelius Mouse', 'Price: PHP 123.45', 'Availability:', 'Link: View Product /products/'.$product->id);
+        expect($response->json('data.message'))->toContain('Product name: Aurelius Mouse', 'Price: PHP 123.45', 'Availability:', 'Link: View Product /products/'.$product->id);
     } else {
-        $response->assertJsonPath('data.message', $topic === 'faq' ? $fact : 'Approved answer.');
+        expect($response->json('data.message'))->toContain($fact);
     }
     expect($response->json('data.context_token'))->toBeString();
-    if ($topic === 'faq') {
-        ChatbotResponseAgent::assertNeverPrompted();
-    } else {
-        ChatbotResponseAgent::assertPrompted(fn (AgentPrompt $prompt): bool => str_contains($prompt->prompt, $fact));
-        ChatbotResponseAgent::assertPromptedTimes(1);
-    }
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 })->with([
     ['product', 'What is the price of Aurelius Mouse?', '123.45'],
@@ -130,7 +126,8 @@ test('mobile order answers render owned facts without calling providers', functi
     expect($response->json('data.message'))->toContain($order->reference, 'Order status: Pending');
     ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
-    expect(array_keys($response->json('data')))->toBe(['message', 'presentation', 'source', 'context_token', 'language']);
+    expect(array_keys($response->json('data')))->toBe(['message', 'presentation', 'source', 'context_token', 'language', 'retain_in_browser']);
+    $response->assertJsonPath('data.retain_in_browser', false);
     expect($response->getContent())->not->toContain('Private Recipient', 'payment-proofs/');
 })->with([false, true]);
 
@@ -165,8 +162,8 @@ test('mobile provider failures retain shared safe fact-based fallback', function
     $this->postJson('/api/v1/chatbot', ['message' => 'Where is the Sagay store?'])
         ->assertOk()->assertJsonPath('data.source', 'fallback')
         ->assertJsonPath('data.message', 'Sagay City: Address: Confirmed Sagay address.')
-        ->assertJsonCount(5, 'data');
-    ChatbotResponseAgent::assertPromptedTimes(1);
+        ->assertJsonCount(6, 'data');
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 })->with(['provider', 'timeout', 'empty'])->with([true, false]);
 
@@ -267,15 +264,15 @@ test('mobile guests and web sessions cannot obtain personal order facts', functi
 })->with(['guest', 'customer-session', 'administrator-session']);
 
 test('mobile guests can continue public context without a session', function () {
-    ChatbotResponseAgent::fake(['Store location.', 'Store hours.'])->preventStrayPrompts();
-    Branch::factory()->create(['city' => 'Sagay City', 'address' => 'Confirmed Sagay address']);
+    ChatbotResponseAgent::fake([])->preventStrayPrompts();
+    Branch::factory()->create(['city' => 'Sagay City', 'address' => 'Confirmed Sagay address', 'operating_hours' => '9 AM to 5 PM']);
 
     $context = $this->postJson('/api/v1/chatbot', ['message' => 'Where is the Sagay store?'])
         ->assertOk()->json('data.context_token');
 
     $this->postJson('/api/v1/chatbot', ['message' => 'What are its operating hours?', 'context_token' => $context])
-        ->assertOk()->assertJsonPath('data.message', 'Store hours.');
-    ChatbotResponseAgent::assertPromptedTimes(2);
+        ->assertOk()->assertJsonPath('data.message', 'Sagay City: Operating hours: 9 AM to 5 PM.');
+    ChatbotResponseAgent::assertNeverPrompted();
 });
 
 test('guest context cannot cross into customer or web conversations', function (string $boundary) {
@@ -298,7 +295,7 @@ test('guest context cannot cross into customer or web conversations', function (
         'message' => 'What are its operating hours?', 'context_token' => $context,
     ])->assertOk();
     $response->assertJsonPath($boundary === 'web' ? 'source' : 'data.source', 'fallback');
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
 })->with(['customer', 'web', 'expired', 'tampered']);
 
 test('customer context cannot be replayed by a mobile guest', function () {

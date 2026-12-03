@@ -311,9 +311,9 @@ class ChatbotOrchestrationService
             return $this->fallback($category, $this->renderChatbotFallback->execute($category, $intentMessage, $context) ?? self::FAQ_INFORMATION_UNAVAILABLE, $context);
         }
 
-        if (in_array($category, [ChatbotQueryCategory::Order, ChatbotQueryCategory::Faq], true)
-            || ($classifiedByAi && (int) config('ai_integration.gemini.max_calls', 1) === 1)
-            || (config('ai_integration.enabled') && $category !== ChatbotQueryCategory::Product)) {
+        if (! config('ai_integration.enabled')
+            || $category !== ChatbotQueryCategory::Product
+            || ($classifiedByAi && (int) config('ai_integration.gemini.max_calls', 1) === 1)) {
             return $this->fallback(
                 $category,
                 $this->renderChatbotFallback->execute($category, $intentMessage, $context) ?? self::FAQ_INFORMATION_UNAVAILABLE,
@@ -321,8 +321,7 @@ class ChatbotOrchestrationService
             );
         }
 
-        if (($category === ChatbotQueryCategory::Product
-            && count($context['products'] ?? []) === 1
+        if ((count($context['products'] ?? []) === 1
             && (preg_match('/\b(?:price|stock|availability|specs|specifications|details)\b/iu', $this->language->canonical($normalizedMessage)) === 1
                 || preg_match('/(?:PHP\s*|\x{20B1}\s*)[\d,]+(?:\.\d{1,2})?\s*ba\b/iu', $this->language->canonical($normalizedMessage)) === 1)
             && preg_match('/\b(?:compare|recommend|suggest|compatible|compatibility|versus|vs)\b/iu', $this->language->canonical($normalizedMessage)) !== 1)
@@ -330,11 +329,7 @@ class ChatbotOrchestrationService
             return $this->fallback($category, $this->renderChatbotFallback->execute($category, $intentMessage, $context) ?? self::FAQ_INFORMATION_UNAVAILABLE, $context);
         }
 
-        $result = config('ai_integration.enabled')
-            ? $this->chatbotAiAdapter->grounded($normalizedMessage, $context, $language, scopeChecked: $classifiedByAi || (bool) config('ai_integration.adaptive'))
-            : ($language === 'en'
-            ? $this->chatbotAiAdapter->generate($normalizedMessage, $context)
-            : $this->chatbotAiAdapter->generate($normalizedMessage, $context, $language));
+        $result = $this->chatbotAiAdapter->grounded($normalizedMessage, $context, $language, scopeChecked: $classifiedByAi || (bool) config('ai_integration.adaptive'));
 
         if ($result['successful']) {
             return [

@@ -2,29 +2,6 @@ const key = 'battlefront_chat_context';
 const lifetime = 15 * 60 * 1000;
 const transcriptKey = 'battlefront_chat_transcript';
 
-function privateInput(text) {
-    return [
-        /\b(?:password|passcode|senha|kontrasenyas|otp|pin|secret|credential|card number|cvv|api[ _-]?key)\s*(?::|=|\bis\b|\bko\b|\bnako\b)?\s*[\w@!#$%*.-]*\d[\w@!#$%*.-]*/iu,
-        /\b(?:sk-|AIza)[a-z0-9_-]{12,}\b|\b\d{4}[ -]?\d{4}[ -]?\d{4}[ -]?\d{4}\b/iu,
-        /\b(?:password|passcode|api[\s_-]*(?:key|secret|token)|access[\s_-]*token|internal[\s_-]*note)\s*(?::|=|\bis\b)\s*\S+/iu,
-        /\bbearer\s+[a-z0-9._~+/=-]+/iu,
-        /\bpayment-proofs[/\\]\S+/iu,
-        /\bpayment[\s_-]*proof(?:[\s_-]*path)?\s*[:=]\s*\S+/iu,
-        /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/iu,
-        /(?<!\d)(?:\+63[\s-]?|0)9(?:[\s-]?\d){9}(?!\d)/u,
-    ].some((pattern) => pattern.test(text));
-}
-
-function savedMessage(message) {
-    return message.role === 'customer' && privateInput(message.content)
-        ? {
-              ...message,
-              content: 'Question omitted from saved history for privacy.',
-              presentation: null,
-          }
-        : message;
-}
-
 export function safePresentation(value, nested = false) {
     if (!value || typeof value.intro !== 'string') return null;
     const text = (value) => typeof value === 'string' && value.length <= 12000;
@@ -106,7 +83,7 @@ export function readChatTranscript(storage, identity, now = Date.now()) {
         const saved = JSON.parse(raw);
         if (
             !identity ||
-            saved.version !== 1 ||
+            saved.version !== 2 ||
             saved.identity !== identity ||
             !Number.isFinite(saved.expiresAt) ||
             saved.expiresAt <= now ||
@@ -115,29 +92,22 @@ export function readChatTranscript(storage, identity, now = Date.now()) {
             saved.messages.length > 60 ||
             saved.messages.some(
                 (message) =>
+                    message.retain !== true ||
                     !['customer', 'assistant'].includes(message.role) ||
                     typeof message.content !== 'string' ||
                     message.content.length > 12000,
-            ) ||
-            typeof saved.draft !== 'string' ||
-            saved.draft.length > 2000
+            )
         ) {
             throw new Error('invalid transcript');
         }
-        const containsPrivateInput = privateInput(saved.draft) || saved.messages.some(
-            (message) => message.role === 'customer' && privateInput(message.content),
-        );
-        saved.draft = privateInput(saved.draft) ? '' : saved.draft;
-        saved.messages = saved.messages.map(savedMessage).map((message, index) => ({
+        saved.messages = saved.messages.map((message, index) => ({
             id: index + 1,
+            retain: true,
             role: message.role,
             content: message.content,
             source: message.source === 'gemini' ? 'gemini' : 'fallback',
             presentation: safePresentation(message.presentation),
         }));
-        if (containsPrivateInput) {
-            writeChatTranscript(storage, identity, saved, saved.expiresAt);
-        }
         return saved;
     } catch {
         clearChatTranscript(storage);
@@ -155,12 +125,12 @@ export function writeChatTranscript(storage, identity, snapshot, expiresAt) {
             clearChatTranscript(storage);
             return;
         }
-        const messages = snapshot.messages.slice(-60).map(savedMessage);
+        const messages = snapshot.messages.filter((message) => message.retain === true).slice(-60);
         const payload = {
-            ...snapshot,
             messages,
-            draft: privateInput(snapshot.draft) ? '' : snapshot.draft,
-            version: 1,
+            isOpen: snapshot.isOpen === true,
+            scrollTop: snapshot.scrollTop,
+            version: 2,
             identity,
             expiresAt,
         };
@@ -192,7 +162,8 @@ export function readChatContext(storage, identity, now = Date.now()) {
         const saved = JSON.parse(storage?.getItem(key) ?? 'null');
         if (
             !identity ||
-            saved?.identity !== identity ||
+            saved?.version !== 2 ||
+            saved.identity !== identity ||
             typeof saved.token !== 'string' ||
             !saved.token ||
             saved.token.length > 16384 ||
@@ -223,7 +194,7 @@ export function writeChatContext(storage, identity, token, now = Date.now()) {
     try {
         storage?.setItem(
             key,
-            JSON.stringify({ identity, token, expiresAt: now + lifetime }),
+            JSON.stringify({ version: 2, identity, token, expiresAt: now + lifetime }),
         );
     } catch {
         clearChatContext(storage);

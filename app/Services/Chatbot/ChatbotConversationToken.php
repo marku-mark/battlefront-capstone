@@ -34,19 +34,27 @@ class ChatbotConversationToken
         }
         unset($state['_memory']);
 
-        return Crypt::encryptString(json_encode([
-            'version' => 1,
+        $envelope = [
+            'version' => config('ai_integration.dialogue_repair') ? 4 : 1,
             'subject' => hash('sha256', $subject),
             'expires_at' => now()->addMinutes(15)->timestamp,
             'state' => $state,
-        ], JSON_THROW_ON_ERROR));
+        ];
+        $token = Crypt::encryptString(json_encode($envelope, JSON_THROW_ON_ERROR));
+        if (strlen($token) <= self::MAX_LENGTH) {
+            return $token;
+        }
+
+        $envelope['state'] = array_intersect_key($state, array_flip(['active', 'language', 'language_preference']));
+
+        return Crypt::encryptString(json_encode($envelope, JSON_THROW_ON_ERROR));
     }
 
     /** @return array<string, mixed> */
     public function decode(?string $token, string $subject): array
     {
         $payload = $this->open($token, $subject);
-        if ($payload === null || ! in_array($payload['version'], [1, 2], true)) {
+        if ($payload === null || ! in_array($payload['version'], [1, 2, 4], true)) {
             return [];
         }
 
@@ -62,6 +70,11 @@ class ChatbotConversationToken
 
             return [];
         }
+    }
+
+    public function isDurableReference(?string $token, string $subject): bool
+    {
+        return ($this->open($token, $subject)['version'] ?? null) === 2;
     }
 
     /** @param array<string, mixed> $state

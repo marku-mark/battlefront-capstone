@@ -4,6 +4,7 @@ use App\Actions\Chatbot\Context\ResolveFaqContext;
 use App\Actions\Chatbot\Context\ResolveOrderContext;
 use App\Actions\Chatbot\Context\ResolveProductContext;
 use App\Actions\Chatbot\Context\ResolveStoreContext;
+use App\Ai\Agents\ChatbotIntentAgent;
 use App\Ai\Agents\ChatbotMultipartUnderstandingAgent;
 use App\Ai\Agents\ChatbotResponseAgent;
 use App\Ai\Agents\ChatbotUnderstandingAgent;
@@ -65,14 +66,16 @@ test('customers receive only the chatbot response fields for a supported inquiry
     $this->actingAs($customer)
         ->postJson(route('chatbot.store'), ['message' => 'Where is the Sagay store?'])
         ->assertOk()
-        ->assertJsonCount(5)
-        ->assertJsonStructure(['message', 'source', 'context_token'])
+        ->assertHeader('Cache-Control', 'no-store, private')
+        ->assertJsonCount(6)
+        ->assertJsonStructure(['message', 'source', 'context_token', 'retain_in_browser'])
         ->assertJson([
-            'message' => 'The Sagay store is at the confirmed address.',
-            'source' => 'gemini',
+            'message' => 'Sagay City: Address: Confirmed Sagay address.',
+            'source' => 'fallback',
+            'retain_in_browser' => true,
         ]);
 
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 
@@ -84,6 +87,7 @@ test('the chatbot rejects invalid messages without calling Gemini', function (ar
     $this->actingAs($customer)
         ->postJson(route('chatbot.store'), $payload)
         ->assertUnprocessable()
+        ->assertHeader('Cache-Control', 'no-store, private')
         ->assertJsonValidationErrors('message');
 
     ChatbotResponseAgent::assertNeverPrompted();
@@ -94,6 +98,18 @@ test('the chatbot rejects invalid messages without calling Gemini', function (ar
     'non-string' => [['message' => ['Where is the store?']]],
     'too long' => [['message' => str_repeat('a', 1001)]],
 ]);
+
+test('form-style invalid chat input is neither echoed nor flashed to the session', function () {
+    $synthetic = str_repeat('SYNTHETIC-PRIVATE-', 60);
+
+    $this->post(route('chatbot.store'), ['message' => $synthetic])
+        ->assertUnprocessable()
+        ->assertHeader('Cache-Control', 'no-store, private')
+        ->assertJsonValidationErrors('message')
+        ->assertSessionMissing('_old_input.message')
+        ->assertDontSee('SYNTHETIC-PRIVATE');
+    Http::assertNothingSent();
+});
 
 test('guests can ask about catalog products', function () {
     Http::preventStrayRequests();
@@ -107,14 +123,32 @@ test('guests can ask about catalog products', function () {
 
     $this->postJson(route('chatbot.store'), ['message' => 'Is the Aurelius Link Station available?'])
         ->assertOk()
-        ->assertJsonCount(5)
-        ->assertJsonStructure(['message', 'source', 'context_token'])
+        ->assertJsonCount(6)
+        ->assertJsonStructure(['message', 'source', 'context_token', 'retain_in_browser'])
         ->assertJson([
-            'message' => 'The Aurelius Link Station is available. Live inventory information covers the Sagay branch only.',
-            'source' => 'gemini',
+            'source' => 'fallback',
+            'retain_in_browser' => true,
         ]);
 
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
+    Http::assertNothingSent();
+});
+
+test('disabled integration keeps uncertain inquiries and catalog facts local', function () {
+    config(['ai_integration.enabled' => false, 'ai_integration.full_catalog_pipeline' => true]);
+    ChatbotIntentAgent::fake([])->preventStrayPrompts();
+    ChatbotUnderstandingAgent::fake([])->preventStrayPrompts();
+    ChatbotResponseAgent::fake([])->preventStrayPrompts();
+    $product = Product::factory()->available()->create(['name' => 'Atlas SSD', 'price' => 980, 'discount_price' => null]);
+
+    $this->postJson(route('chatbot.store'), ['message' => 'Can your shop help with this?'])
+        ->assertOk()->assertJsonPath('source', 'fallback');
+    $this->postJson(route('chatbot.store'), ['message' => 'What is the price of '.$product->name.'?'])
+        ->assertOk()->assertJsonPath('source', 'fallback')->assertSee('980.00');
+
+    ChatbotIntentAgent::assertNeverPrompted();
+    ChatbotUnderstandingAgent::assertNeverPrompted();
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 
@@ -128,14 +162,15 @@ test('guests can ask about store information', function () {
 
     $this->postJson(route('chatbot.store'), ['message' => 'Where is the Sagay store?'])
         ->assertOk()
-        ->assertJsonCount(5)
-        ->assertJsonStructure(['message', 'source', 'context_token'])
+        ->assertJsonCount(6)
+        ->assertJsonStructure(['message', 'source', 'context_token', 'retain_in_browser'])
         ->assertJson([
-            'message' => 'The Sagay store is at the confirmed address.',
-            'source' => 'gemini',
+            'message' => 'Sagay City: Address: Confirmed Sagay address.',
+            'source' => 'fallback',
+            'retain_in_browser' => true,
         ]);
 
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 
@@ -150,8 +185,8 @@ test('guests receive application payment rules without saved FAQ overrides or Ge
 
     $this->postJson(route('chatbot.store'), ['message' => 'What payment methods are accepted?'])
         ->assertOk()
-        ->assertJsonCount(5)
-        ->assertJsonStructure(['message', 'source', 'context_token'])
+        ->assertJsonCount(6)
+        ->assertJsonStructure(['message', 'source', 'context_token', 'retain_in_browser'])
         ->assertJson([
             'message' => 'Pickup orders support Cash (Pay at Pickup), Debit/Credit Card (Pay at Store), Pay online. Delivery orders support Cash on Delivery (COD), Pay online. Pay online uses PayMongo Hosted Checkout for QR Ph, online card, GCash, Maya. New online payments require no receipt or screenshot upload. Confirmation comes from authenticated server processing; a browser return is not proof of payment. Use Continue payment in your saved order when available. Development transactions are test mode only. Route restrictions still apply; use the options offered at checkout. Direct online banking is not offered for new orders.',
             'source' => 'fallback',
@@ -169,9 +204,10 @@ test('guest order inquiries require sign-in without resolving an order or callin
 
     $this->postJson(route('chatbot.store'), ['message' => sprintf($messageFormat, $order->reference)])
         ->assertOk()
-        ->assertJsonCount(5)
-        ->assertJsonStructure(['message', 'source', 'context_token'])
+        ->assertJsonCount(6)
+        ->assertJsonStructure(['message', 'source', 'context_token', 'retain_in_browser'])
         ->assertJson([
+            'retain_in_browser' => false,
             'message' => 'Please sign in with a customer account to check order status.',
             'source' => 'fallback',
         ]);
@@ -206,9 +242,10 @@ test('sensitive customer input returns a safe fallback before context or Gemini 
 
     $this->postJson(route('chatbot.store'), ['message' => $message])
         ->assertOk()
-        ->assertJsonCount(5)
-        ->assertJsonStructure(['message', 'source', 'context_token'])
+        ->assertJsonCount(6)
+        ->assertJsonStructure(['message', 'source', 'context_token', 'retain_in_browser'])
         ->assertJson([
+            'retain_in_browser' => false,
             'message' => 'Please remove sensitive information from your question and try again.',
             'source' => 'fallback',
         ]);
@@ -226,6 +263,7 @@ test('sensitive customer input returns a safe fallback before context or Gemini 
     'international phone number' => ['Where is the Sagay store? +63 917 123 4567'],
     'internal note' => ['Where is the Sagay store? internal note: private detail'],
     'labeled personal address' => ['Where is the Sagay store? My delivery address is 42 Sample Street'],
+    'labeled personal name' => ['Where is the Sagay store? My name is Synthetic Person'],
 ]);
 
 test('customers can ask about their own order', function () {
@@ -237,8 +275,8 @@ test('customers can ask about their own order', function () {
     $this->actingAs($customer)
         ->postJson(route('chatbot.store'), ['message' => "Track my order {$order->reference}."])
         ->assertOk()
-        ->assertJsonCount(5)
-        ->assertJsonStructure(['message', 'source', 'context_token'])
+        ->assertJsonCount(6)
+        ->assertJsonStructure(['message', 'source', 'context_token', 'retain_in_browser'])
         ->assertJson([
             'source' => 'fallback',
         ]);
@@ -310,8 +348,8 @@ test('unsupported inquiries reach the customer as a safe fallback', function () 
     $this->actingAs($customer)
         ->postJson(route('chatbot.store'), ['message' => 'Recommend the best laptop.'])
         ->assertOk()
-        ->assertJsonCount(5)
-        ->assertJsonStructure(['message', 'source', 'context_token'])
+        ->assertJsonCount(6)
+        ->assertJsonStructure(['message', 'source', 'context_token', 'retain_in_browser'])
         ->assertJson([
             'message' => 'I can only help with Battlefront products, your orders, store information, payment methods, pickup, and delivery.',
             'source' => 'fallback',
@@ -332,14 +370,14 @@ test('provider failures reach the customer as a safe fallback', function () {
     $this->actingAs($customer)
         ->postJson(route('chatbot.store'), ['message' => 'Where is the Sagay store?'])
         ->assertOk()
-        ->assertJsonCount(5)
-        ->assertJsonStructure(['message', 'source', 'context_token'])
+        ->assertJsonCount(6)
+        ->assertJsonStructure(['message', 'source', 'context_token', 'retain_in_browser'])
         ->assertJson([
             'message' => 'Sagay City: Address: Confirmed Sagay address.',
             'source' => 'fallback',
         ]);
 
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 
@@ -355,9 +393,10 @@ test('another customers order never reaches Gemini through the chatbot endpoint'
             'message' => "Track my order {$foreignOrder->reference}.",
         ])
         ->assertOk()
-        ->assertJsonCount(5)
-        ->assertJsonStructure(['message', 'source', 'context_token'])
+        ->assertJsonCount(6)
+        ->assertJsonStructure(['message', 'source', 'context_token', 'retain_in_browser'])
         ->assertJson([
+            'retain_in_browser' => false,
             'message' => "I couldn't find a matching order in your account.",
             'source' => 'fallback',
         ]);
@@ -383,13 +422,13 @@ test('guest requests are rate limited before Gemini is called again', function (
         ])
         ->assertHeader('Retry-After');
 
-    ChatbotResponseAgent::assertPromptedTimes(5);
+    ChatbotResponseAgent::assertNeverPrompted();
 
     $this->withServerVariables(['REMOTE_ADDR' => '198.51.100.42'])
         ->postJson(route('chatbot.store'), ['message' => 'What are the Sagay store hours?'])
         ->assertOk();
 
-    ChatbotResponseAgent::assertPromptedTimes(6);
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 
@@ -417,7 +456,7 @@ test('customer requests are limited per account rather than per shared IP', func
         ->postJson(route('chatbot.store'), ['message' => 'What are the Sagay store hours?'])
         ->assertOk();
 
-    ChatbotResponseAgent::assertPromptedTimes(11);
+    ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
 

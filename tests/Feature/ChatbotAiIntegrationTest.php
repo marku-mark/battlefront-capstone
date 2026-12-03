@@ -36,8 +36,7 @@ test('new provider paths exclude arbitrary customer identifiers and location tex
         'id' => 42, 'name' => 'Atlas GPU', 'price' => '2500.00', 'inventory' => ['status' => 'in_stock'],
     ]]]);
 
-    ChatbotEvidenceAgent::assertPrompted(fn ($prompt): bool => str_contains($prompt->prompt, 'price')
-        && ! str_contains($prompt->prompt, 'Maria') && ! str_contains($prompt->prompt, 'Mabini') && ! str_contains($prompt->prompt, '12'));
+    ChatbotEvidenceAgent::assertNeverPrompted();
     expect(app(PublicChatbotQuery::class)->minimize('SSD My name is Maria Santos at 12 Mabini Street'))->toBe('ssd');
     Http::assertNothingSent();
 });
@@ -57,7 +56,8 @@ test('invented evidence and injected prose fail closed', function (array $select
     'duplicated evidence' => [['evidence_ids' => ['product:42', 'product:42']]],
 ]);
 
-test('optional reviewer rejects an unsupported answer without recursive repair', function () {
+test('reviewer rejects an unsupported answer without recursive repair when configured', function () {
+    config()->set('ai_integration.enabled', true);
     config()->set('ai_integration.gemini.max_calls', 2);
     config()->set('ai_integration.gemini.validation_enabled', true);
     ChatbotEvidenceAgent::fake([['evidence_ids' => ['product:42']]])->preventStrayPrompts();

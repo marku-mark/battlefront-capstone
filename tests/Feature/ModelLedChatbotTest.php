@@ -3,6 +3,7 @@
 use App\Ai\Agents\ChatbotEvidenceAgent;
 use App\Ai\Agents\ChatbotUnderstandingAgent;
 use App\Ai\Agents\ChatbotValidationAgent;
+use App\Models\Branch;
 use App\Models\Category;
 use App\Models\Product;
 use App\Services\Chatbot\ChatbotGroundedResponse;
@@ -89,6 +90,39 @@ test('the interpreter receives original language and negation without private hi
     $this->postJson('/chatbot', ['message' => 'Naa moy PC pero dili Intel?'])->assertOk()->assertJsonPath('language', 'ceb');
     ChatbotUnderstandingAgent::assertPrompted(fn ($prompt): bool => str_contains($prompt->prompt, 'Naa moy PC pero dili Intel?')
         && ! str_contains($prompt->prompt, 'customer_id'));
+});
+
+test('understanding receives only verified remembered catalog constraints', function () {
+    config(['ai_integration.enabled' => true, 'ai_integration.model_led' => true]);
+    Branch::factory()->create(['city' => 'Sagay City']);
+    $product = Product::factory()->available()->create(['name' => 'Atlas SSD', 'brand' => 'Atlas']);
+    ChatbotUnderstandingAgent::fake([understood(['outcome' => 'clarify', 'clarification' => 'missing_details'])])
+        ->preventStrayPrompts();
+
+    app(ModelLedChatbot::class)->respond('May mas mura ba?', [
+        'references' => ['product' => [$product->id], 'order' => ['BF-987654']],
+        'model_constraints' => [
+            'category_key' => 'storage',
+            'brand' => 'Atlas',
+            'excluded_brands' => ['Unverified Identity'],
+            'branch' => 'sagay',
+            'capacity' => '1 TB',
+            'use_case' => 'video editing for Private Person',
+            'price' => ['maximum' => '2500.00', 'maximum_inclusive' => false, 'note' => 'Private Budget Note'],
+            'search_query' => 'Private Prior Text',
+        ],
+    ], null);
+
+    ChatbotUnderstandingAgent::assertPromptedTimes(1);
+    ChatbotUnderstandingAgent::assertPrompted(function ($prompt): bool {
+        expect($prompt->prompt)
+            ->toContain('May mas mura ba?', '"name":"Atlas SSD"', '"brand":"Atlas"', '"branch":"sagay"', '"maximum":"2500.00"')
+            ->not->toContain('Private', 'Unverified Identity', 'BF-987654');
+        expect($prompt->prompt)->toMatch('/"use_case":"[^"]*video editing[^"]*"/');
+
+        return true;
+    });
+    Http::assertNothingSent();
 });
 
 test('model output cannot introduce a product name absent from the message and public context', function () {

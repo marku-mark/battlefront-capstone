@@ -91,7 +91,10 @@ class ChatbotIntentState
         };
     }
 
-    /** @param array<string, mixed> $constraints */
+    /**
+     * @param  array<string, mixed>  $constraints
+     * @return array{minimum?: array{string, bool}, maximum?: array{string, bool}}|list<string>|string|null
+     */
     private function replyConstraint(string $field, array $constraints): array|string|null
     {
         if ($field === 'budget') {

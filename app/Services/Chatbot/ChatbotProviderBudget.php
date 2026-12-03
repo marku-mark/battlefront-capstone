@@ -7,6 +7,10 @@ use Illuminate\Support\Facades\Cache;
 
 class ChatbotProviderBudget
 {
+    private const LATENCY_BOUNDS_MS = [250, 500, 1000, 1500, 2500, 5000, 8000, 12000, 15000, 20000, 25000];
+
+    public const DIALOGUE_LATENCY_BOUNDS_MS = [10, 25, 50, 75, 100, 125, 150];
+
     private int $retryAfter = 60;
 
     public function retryAfter(): int
@@ -31,6 +35,8 @@ class ChatbotProviderBudget
 
     private ?float $started = null;
 
+    private bool $conversationTurn = false;
+
     private ?Lock $lease = null;
 
     private int $inputTokens = 0;
@@ -41,6 +47,10 @@ class ChatbotProviderBudget
 
     public function reset(): void
     {
+        if ($this->conversationTurn) {
+            return;
+        }
+
         $this->releaseTurn();
         $this->calls = 0;
         $this->prepaidCalls = 0;
@@ -50,6 +60,34 @@ class ChatbotProviderBudget
         $this->outputTokens = 0;
         $this->thoughtTokens = 0;
         $this->started = microtime(true);
+    }
+
+    public function beginConversation(): void
+    {
+        $this->reset();
+        $this->conversationTurn = true;
+    }
+
+    public function finishConversation(int $durationMs, string $source, string $channel = 'web'): void
+    {
+        $this->conversationTurn = false;
+        $this->recordTurn($durationMs, $source);
+        $this->releaseTurn();
+        if (! config('ai_integration.evaluation')) {
+            $event = app(ChatbotFailureTrace::class)->event;
+            $outcome = match (true) {
+                $source === 'gemini' => 'generated',
+                $source === 'fallback' && ($event === null || in_array($event['reason'], ['clarification', 'no_match'], true)) => 'deterministic',
+                default => 'degraded',
+            };
+            $bucket = $this->latencyBucket($durationMs);
+            try {
+                $key = $this->latencyMetricsPrefix($channel, $outcome).$bucket;
+                Cache::add($key, 0, 172800);
+                Cache::increment($key);
+            } catch (\Throwable) {
+            }
+        }
     }
 
     public function recordUsage(int $inputTokens, int $outputTokens, int $thoughtTokens = 0): void
@@ -263,7 +301,7 @@ class ChatbotProviderBudget
 
     public function recordStage(string $stage, string $status, int $durationMs = 0): void
     {
-        if (! in_array($stage, ['scope', 'generation', 'validation', 'qdrant', 'neo4j'], true) || ! in_array($status, ['completed', 'failed', 'cache_hit', 'cache_miss', 'disabled', 'unsafe_query', 'empty_query', 'circuit_open', 'no_current_seeds', 'invalid_configuration', 'deadline_exceeded', 'provider_http', 'transport', 'invalid_response', 'embedding_budget', 'local_or_embedding_failure'], true)) {
+        if (! in_array($stage, ['scope', 'generation', 'validation', 'qdrant', 'neo4j', 'dialogue_hint'], true) || ! in_array($status, ['completed', 'abstained', 'failed', 'cache_hit', 'cache_miss', 'disabled', 'unsafe_query', 'empty_query', 'circuit_open', 'no_current_seeds', 'invalid_configuration', 'deadline_exceeded', 'provider_http', 'transport', 'invalid_response', 'embedding_budget', 'local_or_embedding_failure'], true)) {
             return;
         }
         $trace = app(ChatbotFailureTrace::class);
@@ -275,7 +313,12 @@ class ChatbotProviderBudget
         }
         try {
             $prefix = 'chatbot:stage:'.now()->format('Ymd').':'.$stage.':';
-            foreach ([$status => 1, 'duration_ms' => max(0, $durationMs)] as $metric => $value) {
+            $metrics = [$status => 1, 'duration_ms' => max(0, $durationMs)];
+            if ($stage === 'dialogue_hint') {
+                $bucket = array_find(self::DIALOGUE_LATENCY_BOUNDS_MS, fn (int $bound): bool => $durationMs <= $bound);
+                $metrics['latency_'.($bucket ?? 'over')] = 1;
+            }
+            foreach ($metrics as $metric => $value) {
                 Cache::add($prefix.$metric, 0, 172800);
                 Cache::increment($prefix.$metric, $value);
             }
@@ -317,6 +360,10 @@ class ChatbotProviderBudget
 
     public function recordTurn(int $durationMs, string $source): void
     {
+        if ($this->conversationTurn) {
+            return;
+        }
+
         if (config('ai_integration.evaluation')) {
             return;
         }
@@ -335,6 +382,47 @@ class ChatbotProviderBudget
             }
         } catch (\Throwable) {
         }
+    }
+
+    /** @return array{turns: int, p50_upper_ms: int|string|null, p95_upper_ms: int|string|null} */
+    public function latencySummary(string $channel, string $outcome): array
+    {
+        $prefix = $this->latencyMetricsPrefix($channel, $outcome);
+        $counts = [];
+        foreach ([...self::LATENCY_BOUNDS_MS, 'over_25000'] as $bucket) {
+            $counts[$bucket] = (int) Cache::get($prefix.$bucket, 0);
+        }
+        $turns = array_sum($counts);
+        $seen = 0;
+        $p50 = $p95 = null;
+        foreach ($counts as $bucket => $count) {
+            $seen += $count;
+            if ($turns > 0 && $seen >= ceil($turns / 2)) {
+                $p50 ??= $bucket;
+            }
+            if ($turns > 0 && $seen >= ceil($turns * 0.95)) {
+                $p95 = $bucket;
+                break;
+            }
+        }
+
+        return ['turns' => $turns, 'p50_upper_ms' => $p50, 'p95_upper_ms' => $p95];
+    }
+
+    private function latencyBucket(int $durationMs): int|string
+    {
+        foreach (self::LATENCY_BOUNDS_MS as $bound) {
+            if ($durationMs <= $bound) {
+                return $bound;
+            }
+        }
+
+        return 'over_25000';
+    }
+
+    private function latencyMetricsPrefix(string $channel, string $outcome): string
+    {
+        return 'chatbot:latency:'.now()->format('Ymd').':'.$channel.':'.$outcome.':';
     }
 
     public function reserveEmbedding(string $input): bool

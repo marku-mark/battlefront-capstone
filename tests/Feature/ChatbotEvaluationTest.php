@@ -6,6 +6,7 @@ use App\Ai\Agents\ChatbotResponseAgent;
 use App\Ai\Agents\ChatbotValidationAgent;
 use App\Models\Branch;
 use App\Models\ChatbotKnowledge;
+use App\Models\Product;
 use App\Services\Chatbot\ChatbotConversation;
 use App\Services\Chatbot\ChatbotEvaluationMetrics;
 use App\Services\Chatbot\ChatbotFailureTrace;
@@ -15,6 +16,53 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Sleep;
+
+test('offline evaluation compares labeled dialogue outcomes on matching fixtures', function () {
+    $branch = Branch::factory()->create(['city' => 'Sagay City', 'address' => 'Verified branch address']);
+    $product = Product::factory()->available()->create(['name' => 'Aurelius Mouse', 'price' => '900.00', 'discount_price' => null]);
+    $disk = $this->fakeIsolatedStorage('local');
+    $disk->put('dialogue-labels.json', json_encode([[
+        'id' => 'public-dialogue',
+        'language' => 'en',
+        'messages' => ['Hello', 'Where is the Sagay branch?', 'Aurelius Mouse price?',
+            'Where is the Sagay branch? Aurelius Mouse price? Do you accept GCash?', 'I need an adapter.'],
+        'expected_turns' => [
+            ['turn' => 2, 'entities' => ['branch_cities' => [$branch->city]], 'clarification' => false],
+            ['turn' => 3, 'entities' => ['product_ids' => [$product->id]]],
+            ['turn' => 4, 'answered_sections' => [
+                ['heading' => 'Store information', 'contains' => ['Verified branch address']],
+                ['heading' => 'Product information', 'contains' => ['Aurelius Mouse', 'PHP 900.00']],
+            ]],
+            ['turn' => 5, 'clarification' => true],
+        ],
+    ], [
+        'id' => 'unlabeled',
+        'language' => 'tl',
+        'messages' => ['Salamat po.'],
+    ]], JSON_THROW_ON_ERROR));
+    $arguments = ['--dataset' => $disk->path('dialogue-labels.json')];
+
+    config(['ai_integration.dialogue_repair' => false]);
+    expect(Artisan::call('chatbot:evaluate', $arguments))->toBe(1);
+    $baseline = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    config(['ai_integration.dialogue_repair' => true]);
+    expect(Artisan::call('chatbot:evaluate', $arguments))->toBe(0);
+    $candidate = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+
+    expect($candidate['dataset_hash'])->toBe($baseline['dataset_hash'])
+        ->and($candidate['catalog_fingerprint'])->toBe($baseline['catalog_fingerprint'])
+        ->and($baseline['configuration']['dialogue_repair'])->toBeFalse()
+        ->and($candidate['configuration']['dialogue_repair'])->toBeTrue()
+        ->and($baseline['summary']['en']['dialogue']['answered_sections'])->toMatchArray(['labeled' => 1, 'passed' => 0])
+        ->and($candidate['summary']['en']['dialogue'])->toBe([
+            'entities' => ['labeled' => 2, 'passed' => 2, 'accuracy' => 1],
+            'clarification' => ['labeled' => 2, 'passed' => 2, 'accuracy' => 1],
+            'answered_sections' => ['labeled' => 1, 'passed' => 1, 'accuracy' => 1],
+        ])
+        ->and($candidate['summary']['tl']['dialogue']['entities'])->toBe(['labeled' => 0, 'passed' => 0, 'accuracy' => null])
+        ->and($candidate['results'][0]['turns'][3]['dialogue_checks'])->toBe(['answered_sections' => true]);
+    Http::assertNothingSent();
+});
 
 test('evaluation writes an unapproved hash-bound fluent-speaker review packet', function () {
     $disk = $this->fakeIsolatedStorage('local');

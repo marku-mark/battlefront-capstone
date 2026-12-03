@@ -24,6 +24,12 @@ class ChatbotFailureTrace
     /** @var array{outcome: string, language: string|null, duration_ms: int|null}|null */
     public ?array $languageHintObservation = null;
 
+    /** @var array<string, mixed>|null */
+    public ?array $dialogueFeatures = null;
+
+    /** @var array{operation: string, topic: string|null}|null */
+    public ?array $dialogueHint = null;
+
     /** @var list<array<string, mixed>> */
     public array $retrieval = [];
 
@@ -56,6 +62,8 @@ class ChatbotFailureTrace
         $this->typedClaimFailure = null;
         $this->languageHint = null;
         $this->languageHintObservation = null;
+        $this->dialogueFeatures = null;
+        $this->dialogueHint = null;
         $this->retrieval = [];
         $this->branchSearches = [];
         $this->understanding = null;

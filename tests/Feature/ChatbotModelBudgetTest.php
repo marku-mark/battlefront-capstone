@@ -23,6 +23,42 @@ it('rejects embeddings when the interactive deadline has expired', function () {
         ->and($budget->reserveEmbedding('public catalog'))->toBeFalse();
 });
 
+it('preserves the shared attempt budget through nested conversation routing', function () {
+    $budget = app(ChatbotProviderBudget::class);
+    $budget->beginConversation();
+
+    expect($budget->reserve('public intent'))->toBeTrue();
+    $budget->reset();
+    expect($budget->usage()['calls'])->toBe(1)
+        ->and($budget->reserve('public draft'))->toBeFalse();
+
+    $budget->finishConversation(10, 'fallback');
+    $budget->beginConversation();
+    expect($budget->usage()['calls'])->toBe(0);
+    $budget->finishConversation(10, 'fallback');
+});
+
+it('measures separate route latency buckets and excludes offline evaluation', function () {
+    $budget = app(ChatbotProviderBudget::class);
+    $budget->beginConversation();
+    $budget->finishConversation(800, 'fallback');
+    $budget->beginConversation();
+    $budget->finishConversation(1420, 'fallback');
+    $budget->beginConversation();
+    $budget->finishConversation(7600, 'gemini', 'mobile');
+    config(['ai_integration.evaluation' => true]);
+    $budget->beginConversation();
+    $budget->finishConversation(19000, 'gemini', 'mobile');
+
+    expect($budget->latencySummary('web', 'deterministic'))->toBe([
+        'turns' => 2, 'p50_upper_ms' => 1000, 'p95_upper_ms' => 1500,
+    ])->and($budget->latencySummary('mobile', 'generated'))->toBe([
+        'turns' => 1, 'p50_upper_ms' => 8000, 'p95_upper_ms' => 8000,
+    ])->and($budget->latencySummary('web', 'degraded'))->toBe([
+        'turns' => 0, 'p50_upper_ms' => null, 'p95_upper_ms' => null,
+    ]);
+});
+
 it('keeps indexing and conversational model budgets independent', function () {
     config(['ai_integration.gemini.requests_per_minute' => 1, 'ai_integration.embedding.requests_per_minute' => 1]);
     expect((new ChatbotProviderBudget)->reserve('response'))->toBeTrue();

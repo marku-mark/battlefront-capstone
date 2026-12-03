@@ -12,7 +12,6 @@ use Database\Seeders\BranchSeeder;
 use Database\Seeders\DevelopmentChatbotKnowledgeSeeder;
 use Illuminate\Support\Facades\Http;
 use Laravel\Ai\Exceptions\AiException;
-use Laravel\Ai\Prompts\AgentPrompt;
 
 test('defense questions return the documented deterministic topic and guidance', function (string $question, ChatbotQueryCategory $category, ?string $rule, array $phrases) {
     Http::preventStrayRequests();
@@ -63,13 +62,9 @@ test('defense product questions use current catalog facts and safe provider fall
     $result = app(ChatbotOrchestrationService::class)->respond($question);
 
     expect($result['category'])->toBe(ChatbotQueryCategory::Product);
-    expect($result['source'])->toBe($provider === 'generated' ? 'gemini' : 'fallback');
-    expect($result['message'])->toContain($provider === 'generated' ? $wording : $fact);
-    ChatbotResponseAgent::assertPrompted(fn (AgentPrompt $prompt): bool => str_contains($prompt->prompt, 'RAPOO WIRED OPTICAL USB MOUSE N100')
-        && str_contains($prompt->prompt, '"price":"180.00"')
-        && str_contains($prompt->prompt, '"quantity":19')
-        && str_contains($prompt->agent->instructions(), 'Reply in '.$language));
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    expect($result['source'])->toBe('fallback');
+    expect($result['message'])->toContain($fact);
+    ChatbotResponseAgent::assertNeverPrompted();
     ChatbotIntentAgent::assertNeverPrompted();
     Http::assertNothingSent();
 })->with([
@@ -86,10 +81,9 @@ test('defense branch questions use published seeded details without internal fla
     $result = app(ChatbotOrchestrationService::class)->respond($question);
 
     expect($result['category'])->toBe(ChatbotQueryCategory::Store);
-    expect($result['source'])->toBe($provider === 'generated' ? 'gemini' : 'fallback');
+    expect($result['source'])->toBe('fallback');
     expect($result['message'])->toContain($fact)->not->toContain('is_operational');
-    ChatbotResponseAgent::assertPrompted(fn (AgentPrompt $prompt): bool => str_contains($prompt->prompt, $fact) && ! str_contains($prompt->prompt, 'is_operational'));
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
     ChatbotIntentAgent::assertNeverPrompted();
     Http::assertNothingSent();
 })->with([
@@ -130,7 +124,7 @@ test('defense product listing and language switch keep the original price intent
     expect($first['message'])->toContain('NX1600', 'PHP 650.00', 'N100', 'PHP 180.00')->not->toContain('Which product');
     expect($selected['message'])->toContain('RAPOO WIRED OPTICAL USB MOUSE N100', 'PHP 180.00')->not->toContain('NX1600');
     expect($switch['message'])->toContain('Language preference saved.');
-    ChatbotResponseAgent::assertPromptedTimes(1);
+    ChatbotResponseAgent::assertNeverPrompted();
     ChatbotIntentAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });
@@ -146,7 +140,7 @@ test('defense branch follow up uses the remembered branch and current hours', fu
 
     expect($first['message'])->toContain('beside LBC Sagay City');
     expect($followUp['message'])->toContain('Sagay City', 'Operating hours: 8:00 AM–6:00 PM.');
-    ChatbotResponseAgent::assertPromptedTimes(2);
+    ChatbotResponseAgent::assertNeverPrompted();
     ChatbotIntentAgent::assertNeverPrompted();
     Http::assertNothingSent();
 });

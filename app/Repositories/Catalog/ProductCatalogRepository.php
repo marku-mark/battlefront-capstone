@@ -81,6 +81,28 @@ class ProductCatalogRepository
             'minimum_inclusive' => $minimumInclusive, 'maximum_inclusive' => $maximumInclusive, 'excluded_brands' => $excludedBrands], useProvider: $useProvider);
     }
 
+    /** @return array{products: EloquentCollection<int, Product>, provider: 'not_attempted'|'unavailable'|'empty'|'filtered'|'matched'} */
+    public function chatbotDiscovery(string $search, bool $useProvider, bool $localAlreadySearched = false): array
+    {
+        $provider = 'not_attempted';
+        $products = $this->readChatbotCandidates($search, [], null, $useProvider, null, function (?array $ids) use (&$provider, $localAlreadySearched): ?array {
+            $provider = match ($ids) {
+                null => 'unavailable',
+                [] => 'empty',
+                default => 'matched',
+            };
+
+            return $ids ?? ($localAlreadySearched ? [] : null);
+        });
+
+        return ['products' => $products, 'provider' => match ($provider) {
+            'matched' => $products->isEmpty() ? 'filtered' : 'matched',
+            'unavailable' => 'unavailable',
+            'empty' => 'empty',
+            default => 'not_attempted',
+        }];
+    }
+
     /** @param array<string, mixed> $constraints
      * @param list<int>|null $ids
      * @return EloquentCollection<int, Product> */
@@ -109,7 +131,7 @@ class ProductCatalogRepository
      * @param list<int>|null $ids
      * @param array{category: string, query: string, label: string}|null $stockScope
      * @return EloquentCollection<int, Product> */
-    private function readChatbotCandidates(string $search, array $constraints, ?array $ids, bool $useProvider, ?array $stockScope): EloquentCollection
+    private function readChatbotCandidates(string $search, array $constraints, ?array $ids, bool $useProvider, ?array $stockScope, ?\Closure $providerResult = null): EloquentCollection
     {
         $priceSort = $constraints['sort'] ?? null;
         $minimum = $constraints['minimum'] ?? null;
@@ -122,7 +144,7 @@ class ProductCatalogRepository
             $computerType = $subtype[1];
             $intent['query'] = trim(substr($intent['query'], strlen($computerType)));
         }
-        $query = $this->catalogQuery(['q' => $search], $intent, $useProvider, chatbot: true)->customerAvailable()
+        $query = $this->catalogQuery(['q' => $search], $intent, $useProvider, chatbot: true, providerResult: $providerResult)->customerAvailable()
             ->with('inventory:id,product_id,quantity,reorder_level');
         if ($stockScope !== null) {
             $this->whereSearchCategory($query, $stockScope['category']);
@@ -573,7 +595,7 @@ class ProductCatalogRepository
      * @param  array{category: string, query: string}|null  $intent
      * @return Builder<Product>
      */
-    private function catalogQuery(array $filters = [], ?array $intent = null, bool $useProvider = true, bool $chatbot = false): Builder
+    private function catalogQuery(array $filters = [], ?array $intent = null, bool $useProvider = true, bool $chatbot = false, ?\Closure $providerResult = null): Builder
     {
         return Product::query()
             ->customerEligible()
@@ -587,7 +609,7 @@ class ProductCatalogRepository
                 'tags:id,name',
             ])
             ->withExists('lowStockInventory as is_low_stock')
-            ->when($filters['q'] ?? null, function (Builder $query, string $search) use ($intent, $useProvider, $chatbot): void {
+            ->when($filters['q'] ?? null, function (Builder $query, string $search) use ($intent, $useProvider, $chatbot, $providerResult): void {
                 $catalogIntent = app(CatalogSearchIntent::class);
                 $quoted = $catalogIntent->quotedSearch($search);
                 $original = $quoted['query'] ?? $catalogIntent->normalizeQuery($search);
@@ -601,7 +623,13 @@ class ProductCatalogRepository
                 }
 
                 $providerQuery = $search === '' && $chatbot ? $original : $search;
-                $ids = $useProvider && trim($providerQuery) !== '' ? app(CatalogSearch::class)->matchingIds($providerQuery) : null;
+                $ids = null;
+                if ($useProvider && trim($providerQuery) !== '') {
+                    $ids = app(CatalogSearch::class)->matchingIds($providerQuery);
+                    if ($providerResult !== null) {
+                        $ids = $providerResult($ids);
+                    }
+                }
 
                 if ($ids !== null) {
                     $query->whereKey($ids);

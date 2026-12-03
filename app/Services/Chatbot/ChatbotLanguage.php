@@ -187,7 +187,7 @@ class ChatbotLanguage
         $patterns = [
             'hil' => ['may ara', 'ara kamo', 'diin', 'kag', 'sang', 'akon', 'sini', 'subong', 'indi', 'kagina', 'manubo', 'gid', 'paano bala', 'ko madumduman', 'pangitaa ang'],
             'ceb' => ['naa', 'naay', 'aduna', 'moy', 'asa', 'unsa', 'unsaon', 'akong', 'nako', 'inyong', 'karon', 'dili', 'ganiha', 'rekomendahi', 'namo', 'gyud', 'hangtod', 'pila diay', 'pwede nimo', 'kahinumdom', 'pangita ug'],
-            'tl' => ['magkano', 'paano', 'nasaan', 'meron', 'merong', 'mayroon', 'mayroong', 'ba kayo', 'aking', 'kayong', 'niyan', 'po', 'hindi', 'irekomenda', 'mura', 'hanggang', 'bukod sa', 'huwag', 'mas mababa', 'stock pa ba ng', 'tingnan natin', 'maghanap ng'],
+            'tl' => ['magkano', 'paano', 'nasaan', 'meron', 'merong', 'mayroon', 'mayroong', 'ba kayo', 'aking', 'kayong', 'niyan', 'po', 'hindi', 'irekomenda', 'mura', 'hanggang', 'bukod sa', 'huwag', 'mas mababa', 'stock pa ba ng', 'tingnan natin', 'maghanap ng', 'bumalik sa', 'balik tayo sa'],
             'en' => ['how', 'where', 'what', 'which', 'do you', 'have you', 'got any', 'can i', 'recommend', 'suggest', 'compare', 'show me', 'help me', 'something cheaper', 'any other brand'],
         ];
         $scores = preg_match('/\bmay\s+[^.!?]*?\bkamo\b/iu', $message) === 1 ? ['hil' => 2] : [];

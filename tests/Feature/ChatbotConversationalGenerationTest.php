@@ -13,6 +13,8 @@ use App\Services\Chatbot\ChatbotGroundedResponse;
 use Illuminate\JsonSchema\JsonSchemaTypeFactory;
 use Illuminate\Support\Facades\Http;
 
+beforeEach(fn () => config(['ai_integration.enabled' => true]));
+
 test('multiple catalog matches receive a reviewed conversational comparison', function () {
     config(['ai_integration.gemini.deadline_seconds' => 60]);
     config(['ai_integration.enabled' => true, 'ai_integration.gemini.max_calls' => 2, 'ai_integration.gemini.tokens_per_minute' => 20000, 'ai_integration.gemini.response_timeout_seconds' => 28, 'ai_integration.gemini.validation_timeout_seconds' => 18]);
@@ -190,7 +192,7 @@ test('typed claim mode minimizes the generated and reviewed prompt and verifies 
     ]])->preventStrayPrompts();
     ChatbotValidationAgent::fake([$review])->preventStrayPrompts();
 
-    $result = app(ChatbotAiAdapter::class)->grounded('What is the Atlas SSD price? My name is Marina Example.', [
+    $result = app(ChatbotAiAdapter::class)->grounded('What is the Atlas SSD price? Marina Example.', [
         'products' => [['id' => 42, 'name' => 'Atlas SSD', 'price' => '2000.00', 'description' => 'Untrusted description']],
         'interpreted_intent' => ['resolved_constraints' => ['search_query' => 'Marina Example', 'price' => []]],
     ], scopeChecked: true);
@@ -242,7 +244,7 @@ test('language focus and explicit catalog constraints reach the model without pe
     ChatbotEvidenceAgent::fake([['evidence_ids' => ['product:42'], 'answer' => $answer]])->preventStrayPrompts();
     ChatbotValidationAgent::fake([['verdict' => 'approve']])->preventStrayPrompts();
 
-    $result = app(ChatbotAiAdapter::class)->grounded('Recommend SSD under PHP 5000, not Intel. My name is Maria Santos.', ['products' => [[
+    $result = app(ChatbotAiAdapter::class)->grounded('Recommend SSD under PHP 5000, not Intel. Maria Santos.', ['products' => [[
         'id' => 42, 'name' => 'Atlas SSD', 'price' => '2000.00', 'inventory' => ['status' => 'in_stock'],
     ]]], 'tl');
 

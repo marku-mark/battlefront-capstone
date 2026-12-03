@@ -23,6 +23,8 @@ class ChatbotController extends Controller
             'source' => $result['source'],
             'context_token' => $result['context_token'],
             'language' => $result['language'],
-        ]);
+            'retain_in_browser' => $result['retain_in_browser'],
+            ...isset($result['context_status']) ? ['context_status' => $result['context_status']] : [],
+        ])->header('Cache-Control', 'no-store, private');
     }
 }
