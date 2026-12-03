@@ -277,6 +277,22 @@ class ChatbotBranchAvailability
             'price_scope' => 'catalog', 'reference' => $followUp ? 'previous' : 'new', 'position' => 0, 'clarification' => 'none'];
     }
 
+    /** @return array<string, mixed>|null */
+    public function shoppingDialogueIntent(string $message): ?array
+    {
+        $request = app(ChatbotReplyWording::class)->shoppingRequest($message);
+        if ($request === null) {
+            return null;
+        }
+
+        return [
+            ...$this->localIntent($message),
+            'intent' => 'discovery', 'operation' => 'new_search', 'reference' => 'new',
+            'category_key' => $request['category'], 'search_query' => $request['query'],
+            'branch' => '', 'attributes' => [], 'product_mentions' => [], 'use_case' => $request['use_case'],
+        ];
+    }
+
     /** @param array<string, mixed> $state */
     private function isFollowUp(string $message, array $state): bool
     {

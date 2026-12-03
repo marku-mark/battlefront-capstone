@@ -24,3 +24,4 @@ Preserve existing provider configuration, endpoint contracts, authorized busines
 - P5.3 — Add the private typed Python dialogue suggestion endpoint and portable classifier.
 - P5.4 — Integrate eligible public continuation hints with off, observation and offline replay.
 - P5.5 — Run matched offline comparisons and document rollout gates and rollback.
+- P5.6 — Complete local offline replay configuration and verify a matched dialogue replay across both repositories.

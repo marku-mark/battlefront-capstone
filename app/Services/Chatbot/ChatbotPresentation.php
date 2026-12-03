@@ -32,11 +32,28 @@ class ChatbotPresentation
             $intro = $this->withoutProductFields($presentation['intro'], $products, $language);
             $intro = preg_replace('/(?:^|\R)\s*(?:[-*•]|\d+[.)])\s*$/u', '', $intro) ?? $intro;
             $constraints = $context['selection_constraints'] ?? [];
+            $wording = app(ChatbotReplyWording::class);
+            $opening = $wording->shoppingOpening($question, $constraints, $language);
+            $refinement = $wording->refinement($question, $constraints);
             $brandCleared = ($result['source'] ?? 'fallback') === 'fallback' && $constraints !== []
                 && ($constraints['brand'] ?? '') === '' && ($constraints['excluded_brands'] ?? []) === []
                 && preg_match('/^\s*any brand[.!?]?\s*$/iu', app(ChatbotLanguage::class)->canonical($question)) === 1;
             $presentation['intro'] = $brandCleared ? $this->catalogOpening($language, anyBrand: true)
                 : (trim($intro) !== '' ? trim($intro) : $this->catalogOpening($language));
+            if ($opening !== null) {
+                if ($intro === '' || $intro === $opening || $this->isGenericCatalogOpening($intro)) {
+                    $presentation['intro'] = $opening;
+                    $presentation['_shopping_reply'] = true;
+                } elseif (($result['source'] ?? 'fallback') === 'gemini' && ! str_contains($intro, '?') && ($presentation['follow_up'] ?? '') === '') {
+                    $presentation['follow_up'] = $opening;
+                    $presentation['_shopping_reply'] = true;
+                }
+            }
+            if (($result['source'] ?? 'fallback') === 'fallback' && ($constraints['use_case'] ?? '') !== ''
+                && ($refinement !== null || $wording->shoppingRequest($question) !== null)) {
+                $presentation['intro'] = implode("\n\n", array_filter([$wording->suitabilityNotice($language), $opening]));
+                $presentation['_shopping_reply'] = true;
+            }
             $presentation['products'] = array_map(function (array $product) use ($language): array {
                 $quantity = $product['inventory']['quantity'] ?? null;
                 $service = ($product['category'] ?? null) === 'Service';
@@ -209,11 +226,19 @@ class ChatbotPresentation
             }
 
             $lines = preg_split('/\R/u', $paragraph) ?: [];
-            $cleaned = array_map(function (string $line) use ($names): string {
-                $sentences = preg_split('/(?<=[.!?])\h+(?=[\p{Lu}*])/u', $line) ?: [];
+            $knownNames = array_filter($names, fn (string $name): bool => $name !== '');
+            $nameExpression = implode('|', array_map($this->productNameExpression(...), $knownNames));
+            $sentenceBoundary = '(?<=[.!?])\h+(?=(?-i:[\p{Lu}*]))';
+            $split = $nameExpression === '' ? '/'.$sentenceBoundary.'/u'
+                : '/(?:'.$nameExpression.')(*SKIP)(*F)|'.$sentenceBoundary.'/iu';
+            $cleaned = array_map(function (string $line) use ($names, $split): string {
+                $sentences = preg_split($split, $line) ?: [];
 
-                $sentences = array_filter($sentences, fn (string $sentence): bool => ! $this->isProductNameList($sentence, $names)
-                    && ! $this->isProductFactListing($sentence, $names));
+                $sentences = array_filter($sentences, function (string $sentence) use ($names): bool {
+                    $list = preg_replace('/^(?:we (?:carry|stock|offer)|our (?:options|selection) (?:includes?|are)|available models include|kasama rito ang|apil diri ang|lakip diri ang)\s*:?\s+/iu', '', $sentence) ?? $sentence;
+
+                    return ! $this->isProductNameList($list, $names) && ! $this->isProductFactListing($list, $names);
+                });
 
                 return implode(' ', array_map(fn (string $sentence): string => $this->withoutLeadingCardPrice($sentence, $names), $sentences));
             }, $lines);
@@ -222,6 +247,11 @@ class ChatbotPresentation
         }, $paragraphs);
 
         return trim(implode("\n\n", array_filter($paragraphs, fn (string $paragraph): bool => $paragraph !== '')));
+    }
+
+    private function isGenericCatalogOpening(string $text): bool
+    {
+        return preg_match('/^(?:sure[,.!]?\s*)?(?:we (?:have|carry|stock) (?:\w+\s+){1,7}(?:available|in stock)(?: (?:at|in) Sagay(?: branch)?)?|here are (?:some |the )?(?:matching |available )*(?:catalog )?(?:options|products)(?:, ordered by relevance(?:, with main products first)?)?|these matching products are available at the Sagay branch)[.!:]?$/iu', trim($text)) === 1;
     }
 
     /** @param list<string> $names */
@@ -259,7 +289,7 @@ class ChatbotPresentation
     }
 
     /**
-     * @param  array{intro?: string, products?: array<int, array<string, mixed>>, choices?: array<int, array<string, mixed>>, ...<string, mixed>}  $presentation
+     * @param  array{intro?: string, products?: array<int, array<string, mixed>>, choices?: array<int, array<string, mixed>>, actions?: array<int, array<string, mixed>>, ...<string, mixed>}  $presentation
      * @return array<string, mixed>
      */
     public function finalize(array $presentation, string $language): array
@@ -282,8 +312,12 @@ class ChatbotPresentation
             $presentation['sections'] = array_map(fn (array $section): array => $this->finalize($section, $language), $presentation['sections']);
         }
 
-        $sections = $presentation['sections'] ?? [$presentation];
-        if (($presentation['follow_up'] ?? '') !== '' && array_any($sections, fn (array $section): bool => ($section['products'] ?? []) !== [])) {
+        $presentation['actions'] = array_values(collect($presentation['actions'] ?? [])->unique(
+            fn (array $action): array => [$action['kind'], $action['id'] ?? null, $action['query'] ?? ''],
+            strict: true,
+        )->all());
+
+        if (($presentation['follow_up'] ?? '') !== '') {
             $intros = [$presentation['intro'] ?? '', ...array_column($presentation['sections'] ?? [], 'intro')];
             $presentation['follow_up'] = $this->uniqueParagraphs($presentation['follow_up'], implode("\n\n", $intros));
         }
@@ -471,7 +505,7 @@ class ChatbotPresentation
     public function plainText(array $presentation, string $fallback): string
     {
         $sections = $presentation['sections'] ?? [$presentation];
-        if (! array_filter($sections, fn (array $section): bool => ($section['products'] ?? []) !== [])) {
+        if (! isset($presentation['sections']) && ($presentation['products'] ?? []) === []) {
             return $fallback;
         }
 

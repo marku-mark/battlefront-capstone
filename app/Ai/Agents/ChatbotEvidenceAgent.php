@@ -44,7 +44,7 @@ class ChatbotEvidenceAgent implements Agent, HasStructuredOutput
             For comparisons, explain the most relevant documented difference. State uncertainty plainly.
 
             CLARIFICATION
-            Give available facts first. Ask one focused question only when essential information is missing. Answer all requested fields directly, including both price and stock when requested. Skip closing questions on complete replies.
+            Give available facts first. Ask at most one focused question when an answer depends on missing information. Never ask for a constraint that intent already supplies. For broad catalog discovery, leave routine shopping follow-ups to the application. Answer all requested fields directly, including both price and stock when requested. Skip closing questions on complete replies.
 
             Return the required structured schema.
             INSTRUCTIONS;

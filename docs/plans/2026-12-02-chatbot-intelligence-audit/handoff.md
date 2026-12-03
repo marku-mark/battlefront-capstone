@@ -65,6 +65,8 @@ Final local checks passed 65 Python/toolkit tests, Ruff lint and formatting, and
 
 ## Handoff recheck
 
+- [x] P5.6 — Added the four evaluation languages to the ignored local Laravel environment for direct Artisan language replay. Diagnostics confirmed the allowlist and both live helper modes off. The matched dialogue replay improved held-out answer checks from 3/6 to 6/6, with identical dataset, pipeline, and catalog fingerprints, zero provider calls, and the same private-control answer hash. Both evaluator runs returned exit 1 because development and calibration cases remain unresolved. The labels remain provisional.
+
 ### Reviewer status (2026-12-03)
 
 - [x] P2.1 human review — The developer confirmed 3/3 for all 1,096 eligible-product entries. All 200 cases are marked reviewed under reviewer ID `developer`. Four cases have no eligible products. The offline evaluator accepted the packet and reported 0% recall@10 with 200 empty SQL candidate lists. The uniform grades also labeled all 60 intended no-match cases as relevant, so this run cannot establish release quality.

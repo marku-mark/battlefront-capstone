@@ -300,7 +300,6 @@ class ChatbotCatalogSelection
                 $price['minimum'] !== null ? ($price['minimum_inclusive'] ? 'at least' : 'above').' PHP '.$price['minimum'] : '',
                 $price['maximum'] !== null ? ($price['maximum_inclusive'] ? 'up to' : 'under').' PHP '.$price['maximum'] : '',
                 $constraints['excluded_brands'] !== [] ? 'excluding '.implode(', ', $constraints['excluded_brands']) : '']);
-            $context['no_match_message'] = 'I found no available products matching these constraints: '.implode(', ', $labels).'. Try changing the brand, model or budget.';
             $context['recovery_options'] = [];
             if (! $exact && ($request === null || $request->canCheckStock()) && app(ChatbotProviderBudget::class)->remainingSeconds() > 1) {
                 foreach (['brand', 'budget'] as $field) {
@@ -329,6 +328,12 @@ class ChatbotCatalogSelection
                     }
                 }
             }
+            $next = match ($context['recovery_options'][0] ?? null) {
+                'brand' => 'Try “any brand” to see more options.',
+                'budget' => 'Try “any price” to see options outside that range.',
+                default => 'If you have a model in mind, send me its name and I can check it.',
+            };
+            $context['no_match_message'] = 'I found no available products matching these constraints: '.implode(', ', $labels).'. '.$next;
         }
 
         if ($request !== null) {

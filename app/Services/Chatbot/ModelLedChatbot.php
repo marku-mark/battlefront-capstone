@@ -156,9 +156,19 @@ class ModelLedChatbot
                 }
             }
             if ($intent === null) {
-                $context = app(ChatbotBranchAvailability::class)->supports($message, $state)
-                    ? app(ChatbotBranchAvailability::class)->localContext($message, $state)
-                    : app(ResolveProductContext::class)->execute($message);
+                $branch = app(ChatbotBranchAvailability::class);
+                if (($localIntent = $branch->shoppingDialogueIntent($message)) !== null) {
+                    $context = app(ChatbotCatalogSelection::class)->select($message, $localIntent, $state, localOnly: true);
+                    if (isset($context['selection_constraints'])) {
+                        $state['model_constraints'] = $context['selection_constraints'];
+                        $state['references']['product'] = array_column($context['products'], 'id');
+                        unset($state['pending'], $state['pending_compound'], $state['pending_section'], $state['multipart_sections'], $state['product_clarification']);
+                    }
+                } else {
+                    $context = $branch->supports($message, $state)
+                        ? $branch->localContext($message, $state)
+                        : app(ResolveProductContext::class)->execute($message);
+                }
                 $text = app(RenderChatbotFallback::class)->execute(ChatbotQueryCategory::Product, $message, $context) ?? 'Please provide a product name or model.';
             }
             if ($intent === null && $trace->event === null) {
