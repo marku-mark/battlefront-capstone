@@ -315,9 +315,11 @@ class ChatbotPresentation
      */
     public function finalize(array $presentation, string $language): array
     {
+        $presentation['intro'] = trim($presentation['intro'] ?? '');
+
         if (($presentation['products'] ?? []) !== []) {
             $products = array_values(collect($presentation['products'])->unique('id')->all());
-            $intro = $this->withoutProductFields($presentation['intro'] ?? '', $products, $language);
+            $intro = $this->withoutProductFields($presentation['intro'], $products, $language);
             $intro = $this->withoutRepeatedStockEvidence($intro, $products, $language);
             $intro = preg_replace('/(?:^|\R)\s*(?:[-*•]|\d+[.)])\s*$/u', '', $intro) ?? $intro;
             $presentation['intro'] = $this->uniqueParagraphs($intro) ?: $this->catalogOpening($language);
@@ -339,11 +341,17 @@ class ChatbotPresentation
         )->all());
 
         if (($presentation['follow_up'] ?? '') !== '') {
-            $intros = [$presentation['intro'] ?? '', ...array_column($presentation['sections'] ?? [], 'intro')];
+            $intros = [$presentation['intro'], ...array_column($presentation['sections'] ?? [], 'intro')];
             $presentation['follow_up'] = $this->uniqueParagraphs($presentation['follow_up'], implode("\n\n", $intros));
         }
 
         $presentation['choices'] = collect($presentation['choices'] ?? [])->unique('question')->values()->all();
+
+        $localized = app(ChatbotLocalizedResponse::class);
+        if ($presentation['intro'] === $localized->text(ChatbotLocalizedResponse::SUPPORTED_TOPICS, $language)
+            && ($presentation['follow_up'] ?? '') === '') {
+            $presentation['follow_up'] = $localized->text('For example, ask which monitors are available at Sagay.', $language);
+        }
 
         return $presentation;
     }
@@ -416,9 +424,9 @@ class ChatbotPresentation
         $location = '(?:available\s+|in stock\s+)?(?:at|in|sa|diri sa|dinhi sa|dito sa)\s+(?:(?:the|among|aming|amon)\s+)?(?:branch sa\s+)?Sagay(?:\s+(?:City|branch))?';
         $listLead = '(?:'.$lead.'|here\s+(?:are|is)|narito|ania|ari)\b[^.!?\r\n:]*:';
         $pattern = '/^(?:(?<intro>'.$listLead.')\s*'.$list.'|'
-            .'(?<stock_intro>'.$lead.')\s+'.$list.'(?:\s+(?<stock>'.$location.'|in stock))?)(?:[.!](?=\s|$)|$)/iu';
+            .$lead.'\s+'.$list.'(?:\s+(?<stock>'.$location.'|in stock))?)(?:[.!](?=\s|$)|$)/iu';
 
-        return preg_replace_callback($pattern, function (array $match) use ($language, $names): string {
+        return preg_replace_callback($pattern, function (array $match) use ($language): string {
             if (($match['intro'] ?? '') !== '') {
                 return $match['intro'];
             }
@@ -429,13 +437,8 @@ class ChatbotPresentation
 
             $opening = 'These matching products are available at the Sagay branch.';
             $localized = app(ChatbotLocalizedResponse::class)->text($opening, $language);
-            if (count($names) === 1 || ($language !== 'en' && $localized === $opening)) {
-                $lead = preg_replace('/\s+(?:sang|nga|og|ug)$/iu', '', $match['stock_intro']) ?? $match['stock_intro'];
 
-                return $lead.' '.$match['stock'].'.';
-            }
-
-            return $localized;
+            return $language !== 'en' && $localized === $opening ? $this->catalogOpening($language) : $localized;
         }, $paragraph, 1) ?? $paragraph;
     }
 
@@ -539,10 +542,7 @@ class ChatbotPresentation
     /** @param array<string, mixed> $presentation */
     public function plainText(array $presentation, string $fallback): string
     {
-        $sections = $presentation['sections'] ?? [$presentation];
-        if (! isset($presentation['sections']) && ($presentation['products'] ?? []) === []) {
-            return $fallback;
-        }
+        $sections = [...($presentation['sections'] ?? []), $presentation];
 
         $blocks = array_map(function (array $section): string {
             $facts = array_map(fn (array $fact): string => $fact['label'].': '.$fact['value'], $section['facts'] ?? []);
@@ -561,11 +561,12 @@ class ChatbotPresentation
                 $section['intro'] ?? '',
                 $facts === [] ? '' : implode("\n", $facts),
                 ...$blocks,
+                $section['follow_up'] ?? '',
             ], fn (string $block): bool => trim($block) !== ''));
         }, $sections);
 
-        $blocks[] = $presentation['follow_up'] ?? '';
+        $text = implode("\n\n", array_filter($blocks, fn (string $block): bool => trim($block) !== ''));
 
-        return implode("\n\n", array_filter($blocks, fn (string $block): bool => trim($block) !== ''));
+        return $text === '' ? $fallback : $text;
     }
 }

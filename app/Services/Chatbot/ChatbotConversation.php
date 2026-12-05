@@ -125,6 +125,9 @@ class ChatbotConversation
         }
         $formatter = app(ChatbotPresentation::class);
         $response['presentation'] = $formatter->finalize($response['presentation'], $response['language']);
+        if ($response['presentation']['intro'] === '' && empty($response['presentation']['sections'])) {
+            $response['presentation']['intro'] = trim($response['message']);
+        }
         $response['plain_message'] = $formatter->plainText($response['presentation'], $response['message']);
         if ($response['presentation']['_shopping_reply'] ?? false) {
             $response['message'] = $response['plain_message'];

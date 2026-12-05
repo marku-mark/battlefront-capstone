@@ -9,6 +9,27 @@ use App\Models\Product;
 use App\Services\Chatbot\ChatbotPresentation;
 use Laravel\Ai\Exceptions\AiException;
 
+test('web and mobile replies use the same finalized presentation text', function (string $question) {
+    config(['ai_integration.enabled' => false, 'scout.driver' => 'null']);
+    Product::factory()->available()->for(Category::factory()->create(['name' => 'Monitor']))
+        ->create(['name' => 'Atlas Monitor', 'price' => 2200, 'discount_price' => null]);
+
+    $web = $this->postJson('/chatbot', ['message' => $question])->assertOk();
+    $mobile = $this->postJson('/api/v1/chatbot', ['message' => $question])->assertOk();
+    $message = $web->json('message');
+
+    expect($message)->not->toBeEmpty()
+        ->toBe($mobile->json('data.message'));
+    expect($message)->toContain($web->json('presentation.intro'));
+})->with([
+    'greeting' => 'Hello!',
+    'unfamiliar topic' => 'Can a cloud Moonberry forecast the weather?',
+    'unsupported' => 'Tell me a joke.',
+    'clarification' => 'Can you find me a laptop?',
+    'no match' => 'Show monitors under PHP 1000.',
+    'product result' => 'Show me monitors.',
+]);
+
 test('shopping replies narrow a search across a greeting budget use and correction', function (bool $mobile) {
     config(['ai_integration.enabled' => false, 'ai_integration.full_catalog_pipeline' => false, 'scout.driver' => 'null']);
     $category = Category::factory()->create(['name' => 'Laptops & Desktops']);

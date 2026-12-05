@@ -28,7 +28,8 @@ test('a clear Hiligaynon question controls the model reply language despite an E
     $reply = app(ModelLedChatbot::class)->respond('may ara kamo ram?', [], null);
     expect($reply['source'])->toBe('gemini');
     expect($reply['state']['language'])->toBe('hil');
-    expect($reply['presentation']['intro'])->toContain('May ara kami');
+    expect($reply['presentation']['intro'])->toBe('Ari ang mga produkto nga nagaigo sa imo ginapangita.');
+    expect($reply['presentation']['products'][0]['labels']['name'])->toBe('Ngalan sang produkto');
     ChatbotEvidenceAgent::assertPrompted(fn ($prompt): bool => str_contains($prompt->prompt, 'hil'));
     Http::assertNothingSent();
 });
@@ -253,7 +254,9 @@ test('model led answers retain the selected regional language', function (string
     ChatbotEvidenceAgent::fake([['answer' => $answer, 'evidence_ids' => ['product:'.$product->id]]])->preventStrayPrompts();
     ChatbotValidationAgent::fake([['verdict' => 'approve']])->preventStrayPrompts();
     $response = $this->postJson('/chatbot', ['message' => $message])->assertOk()->assertJsonPath('language', $language)->assertJsonPath('source', 'gemini');
-    expect($response->json('message'))->toStartWith($answer);
+    $card = $response->json('presentation.products.0');
+    expect($card['id'])->toBe($product->id);
+    expect($response->json('message'))->toContain($card['labels']['name'].': Atlas CPU');
     ChatbotEvidenceAgent::assertPrompted(fn ($prompt): bool => str_contains($prompt->prompt, '"conversation":{"turn":"new_search","constraint_changes":[]}')
         && str_contains($prompt->prompt, '"language":"'.$language.'"'));
     ChatbotValidationAgent::assertPromptedTimes(1);

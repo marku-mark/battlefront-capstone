@@ -350,10 +350,9 @@ test('unsupported inquiries reach the customer as a safe fallback', function () 
         ->assertOk()
         ->assertJsonCount(6)
         ->assertJsonStructure(['message', 'source', 'context_token', 'retain_in_browser'])
-        ->assertJson([
-            'message' => 'I can only help with Battlefront products, your orders, store information, payment methods, pickup, and delivery.',
-            'source' => 'fallback',
-        ]);
+        ->assertJsonPath('message', "I can only help with Battlefront products, your orders, store information, payment methods, pickup, and delivery.\n\nFor example, ask which monitors are available at Sagay.")
+        ->assertJsonPath('presentation.follow_up', 'For example, ask which monitors are available at Sagay.')
+        ->assertJsonPath('source', 'fallback');
 
     ChatbotResponseAgent::assertNeverPrompted();
     Http::assertNothingSent();

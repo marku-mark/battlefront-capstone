@@ -18,7 +18,7 @@ class ChatbotController extends Controller
         $result = $chatbot->respond($validated['message'], $customer, $validated['context_token'] ?? null, $request->session()->getId(), $validated['choice_token'] ?? null);
 
         return response()->json([
-            'message' => $result['message'],
+            'message' => $result['plain_message'],
             'presentation' => $result['presentation'],
             'source' => $result['source'],
             'context_token' => $result['context_token'],

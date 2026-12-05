@@ -319,7 +319,7 @@ test('an earlier choice sends its saved context while a rejected choice preserve
     assert.equal(context.inquiry.context_token, 'current-ssd');
     assert.equal(context.inquiry.message, 'Unfinished SSD question');
     assert.equal(context.inquiry.choice_token, null);
-    assert.equal(requestError.value, 'Ask your question again.');
+    assert.equal(requestError.value, 'This follow-up is no longer available. Please ask your question again.');
     assert.equal(context.messages.value.length, 0);
 });
 
@@ -516,6 +516,17 @@ let timeout;
         await request;
         assert.equal(context.messages.value.length, 0);
         assert.match(context.requestError.value, /taking too long/);
+        const declaration = script.scriptSetupAst
+            .flatMap((node) => node.declarations ?? [])
+            .find((node) => node.id.name === 'visibleMessages');
+        const visibleMessages = runInNewContext(
+            descriptor.scriptSetup.content.slice(declaration.init.start, declaration.init.end),
+            { ...context, computed: (get) => ({ value: get() }) },
+        );
+        assert.equal(visibleMessages.value.length, 1);
+        assert.equal(visibleMessages.value[0].role, 'assistant');
+        assert.equal(visibleMessages.value[0].presentation.intro, context.requestError.value);
+        assert.match(descriptor.template.content, /v-for="message in visibleMessages"/);
         assert.equal(context.inquiry.message, 'monitor');
         assert.equal(context.pendingMessage.value, '');
 });

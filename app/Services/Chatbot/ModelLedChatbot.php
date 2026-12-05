@@ -186,7 +186,7 @@ class ModelLedChatbot
             if ($intent === null && $context === []) {
                 $category = ChatbotQueryCategory::Unsupported;
                 $language = $explicitLanguage ?? $state['language_preference'] ?? $state['language'] ?? $language;
-                $text = 'I can only help with Battlefront products, your orders, store information, payment methods, pickup, and delivery.';
+                $text = ChatbotLocalizedResponse::SUPPORTED_TOPICS;
             }
             if ($intent !== null) {
                 $trace->scope = $intent['outcome'] === 'unsupported' ? 'unsupported' : ($intent['intent'] === 'private' ? 'private' : 'public');
@@ -196,7 +196,7 @@ class ModelLedChatbot
                 if ($intent['outcome'] === 'unsupported') {
                     $category = ChatbotQueryCategory::Unsupported;
                     $language = $explicitLanguage ?? $state['language_preference'] ?? $state['language'] ?? $language;
-                    $text = 'I can only help with Battlefront products, your orders, store information, payment methods, pickup, and delivery.';
+                    $text = ChatbotLocalizedResponse::SUPPORTED_TOPICS;
                 } elseif ($intent['outcome'] === 'clarify' || $intent['clarification'] !== 'none') {
                     $trace->record('clarification', 'scope');
                     if ($intent['clarification'] === 'cpu_meaning') {

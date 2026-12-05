@@ -97,8 +97,14 @@ test('enabled product flow preserves live stock through the HTTP boundary', func
     Inventory::factory()->for($product)->create(['quantity' => 0]);
     ChatbotEvidenceAgent::fake([['evidence_ids' => ['product:'.$product->id]]])->preventStrayPrompts();
 
-    $this->postJson('/chatbot', ['message' => 'Is Atlas Network Hub available?'])
-        ->assertOk()->assertJsonPath('message', 'Atlas Network Hub — PHP 2,500.00. Out of stock at Sagay. Available quantity: 0. Live inventory information covers the Sagay branch only.');
+    $response = $this->postJson('/chatbot', ['message' => 'Is Atlas Network Hub available?'])
+        ->assertOk()->assertJsonPath('presentation.products.0.id', $product->id);
+    expect($response->json('message'))->toContain(
+        'Product name: Atlas Network Hub',
+        'Price: PHP 2,500.00',
+        'Availability: Out of stock at Sagay — 0 available',
+        'Live inventory information covers the Sagay branch only.',
+    );
     Http::assertNothingSent();
 });
 

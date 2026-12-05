@@ -65,7 +65,11 @@ test('model led multilingual interpretation preserves exclusions budget facts an
 
     $response = $this->postJson('/chatbot', ['message' => $question])->assertOk()->assertJsonPath('language', $language)->assertJsonPath('source', 'gemini');
 
-    expect($response->json('message'))->toBe($answer);
+    $card = $response->json('presentation.products.0');
+    expect($card['id'])->toBe($wanted->id);
+    expect(substr_count($response->json('message'), 'PHP 4,000.00'))->toBe(1);
+    expect($response->json('message'))->toContain($card['labels']['price'].': PHP 4,000.00')
+        ->not->toContain('Intel GPU', 'Expensive GPU');
     expect(array_column($response->json('presentation.actions'), 'id'))->toContain($wanted->id);
     ChatbotUnderstandingAgent::assertPrompted(fn ($prompt): bool => str_contains($prompt->prompt, $question)
         && str_contains($prompt->agent->instructions(), 'Examples below')

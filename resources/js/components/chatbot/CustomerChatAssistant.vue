@@ -1,7 +1,7 @@
 <script setup>
 import { Link, useHttp, usePage } from '@inertiajs/vue3';
 import { LoaderCircle, MessageSquareText, Send, X } from '@lucide/vue';
-import { nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import ChatbotController from '@/actions/App/Http/Controllers/ChatbotController';
 import ProductCatalogController from '@/actions/App/Http/Controllers/ProductCatalogController';
 import BranchController from '@/actions/App/Http/Controllers/BranchController';
@@ -28,6 +28,15 @@ const isOpen = ref(false);
 const pendingMessage = ref('');
 const inputError = ref('');
 const requestError = ref('');
+const visibleMessages = computed(() => requestError.value
+    ? [...messages.value, {
+        id: 'request-notice',
+        role: 'assistant',
+        source: 'fallback',
+        content: requestError.value,
+        presentation: safePresentation({ intro: requestError.value }),
+    }]
+    : messages.value);
 const waitingLonger = ref(false);
 let waitingTimer;
 const conversation = ref(null);
@@ -100,6 +109,10 @@ watch(pendingMessage, (message) => {
             waitingLonger.value = true;
         }, 5000);
     }
+});
+
+watch(requestError, (message) => {
+    if (message && !readerScrolledBack) void scrollToLatest();
 });
 
 function scheduleExpiry() {
@@ -362,21 +375,24 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
     try {
         const response = await inquiry.post(ChatbotController.store.url(), {
             onError: (errors) => {
-                if (submittedVersion === conversationVersion && errors.choice_token) {
-                    requestError.value = errors.choice_token;
+                if (!timedOut && submittedVersion === conversationVersion && errors.choice_token) {
+                    requestError.value = 'This follow-up is no longer available. Please ask your question again.';
                 }
             },
             onHttpException: (httpResponse) => {
-                if (
-                    submittedVersion === conversationVersion &&
-                    httpResponse.status === 429
-                ) {
-                    requestError.value = JSON.parse(httpResponse.data).message;
+                if (!timedOut && submittedVersion === conversationVersion) {
+                    requestError.value = httpResponse.status === 429
+                        ? 'You’ve sent too many questions. Please wait a moment and try again.'
+                        : 'Unable to send your question. Please try again.';
                 }
             },
         });
 
         if (timedOut || !response || submittedVersion !== conversationVersion) {
+            return;
+        }
+        if (typeof response.message !== 'string' || !response.message.trim()) {
+            requestError.value = 'The assistant returned an incomplete reply. Please try again.';
             return;
         }
 
@@ -389,7 +405,7 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
                 id: nextMessageId++,
                 role: 'assistant',
                 content: response.message,
-                presentation: safePresentation(response.presentation),
+                presentation: safePresentation(response.presentation) ?? safePresentation({ intro: response.message }),
                 source: response.source,
                 retain,
             },
@@ -496,7 +512,7 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
                     @scroll="trackReadingPosition"
                 >
                     <div
-                        v-if="messages.length === 0 && !inquiry.processing"
+                        v-if="visibleMessages.length === 0 && !inquiry.processing"
                         class="flex flex-col items-center justify-center text-center"
                     >
                         <MessageSquareText
@@ -522,7 +538,7 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
                         aria-label="Chatbot messages"
                     >
                         <li
-                            v-for="message in messages"
+                            v-for="message in visibleMessages"
                             :key="message.id"
                             :data-message-id="message.id"
                             class="flex min-w-0"
@@ -636,6 +652,7 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
                                             </p>
                                         </div>
                                     </template>
+                                        <p v-if="section?.follow_up">{{ section.follow_up }}</p>
                                         <template v-if="section?.choices?.length">
                                             <Button
                                                 v-for="choice in section.choices"
@@ -653,9 +670,6 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
                                         </template>
                                     </template>
                                     <template v-if="message.presentation">
-                                        <p>
-                                            {{ message.presentation.follow_up }}
-                                        </p>
                                         <Link
                                             v-if="message.presentation.query"
                                             :href="
@@ -782,13 +796,6 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
                         role="alert"
                     >
                         {{ inputError || inquiry.errors.message }}
-                    </p>
-                    <p
-                        v-if="requestError"
-                        class="text-destructive mt-2 text-sm"
-                        role="alert"
-                    >
-                        {{ requestError }}
                     </p>
                     <div class="mt-2 flex items-center justify-end gap-2">
                         <Button

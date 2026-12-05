@@ -81,18 +81,24 @@ test('an exact approved FAQ is preferred over broader matches without calling th
     ChatbotResponseAgent::assertNeverPrompted();
 });
 
-test('provider outage returns catalog price and preserves demo notice', function (string $name, string $expected) {
+test('provider outage returns catalog price and preserves demo notice', function (string $name, ?string $notice) {
     Http::preventStrayRequests();
     ChatbotResponseAgent::fake(fn () => throw new AiException)->preventStrayPrompts();
     Product::factory()->create(['name' => $name, 'price' => 1200, 'discount_price' => 1000]);
 
-    $this->postJson(route('chatbot.store'), ['message' => 'What is the price of Aurelius Mouse?'])
-        ->assertJsonPath('source', 'fallback')->assertJsonPath('message', $expected);
+    $response = $this->postJson(route('chatbot.store'), ['message' => 'What is the price of Aurelius Mouse?'])
+        ->assertJsonPath('source', 'fallback')
+        ->assertJsonPath('presentation.products.0.notice', $notice);
+    $message = $response->json('message');
+    expect($message)->toContain('Product name: '.$name, 'Price: PHP 1,000.00', 'Availability: Stock is unconfirmed', 'Link: View Product');
+    if ($notice !== null) {
+        expect(substr_count($message, $notice))->toBe(1);
+    }
 
     ChatbotResponseAgent::assertNeverPrompted();
 })->with([
-    'real' => ['Aurelius Mouse', "Aurelius Mouse.\nListed price: PHP 1,200.00.\nDiscount price: PHP 1,000.00."],
-    'demo' => ['[DEMO] Aurelius Mouse', "[DEMO] Aurelius Mouse.\nDemo item only; listed prices are samples and Battlefront stock is unconfirmed.\nListed price: PHP 1,200.00.\nDiscount price: PHP 1,000.00."],
+    'real' => ['Aurelius Mouse', null],
+    'demo' => ['[DEMO] Aurelius Mouse', 'Demo item only; listed prices are samples and Battlefront stock is unconfirmed.'],
 ]);
 
 test('provider outage distinguishes unknown stock from zero stock', function (?int $quantity, string $expected) {
@@ -110,8 +116,8 @@ test('provider outage distinguishes unknown stock from zero stock', function (?i
     ChatbotResponseAgent::assertNeverPrompted();
 })->with([
     'unknown' => [null, 'Sagay stock information is unavailable.'],
-    'zero' => [0, 'Currently out of stock at Sagay.'],
-    'available' => [3, 'Sagay stock: 3 available.'],
+    'zero' => [0, 'Availability: Out of stock at Sagay — 0 available'],
+    'available' => [3, '— 3 available'],
 ]);
 
 test('provider outage lists matching product prices without forced selection', function () {

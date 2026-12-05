@@ -115,7 +115,7 @@ test('named out of stock answers are successful fallback replies and are not fai
 
     $response = $this->postJson('/chatbot', ['message' => 'Stock of Atlas SSD?'])->assertOk()->assertJsonPath('source', 'fallback');
 
-    expect($response->json('message'))->toContain('out of stock');
+    expect($response->json('message'))->toContain('Availability: Out of stock');
     expect(DB::table('chatbot_failure_events')->count())->toBe(0);
     Http::assertNothingSent();
 });

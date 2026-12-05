@@ -27,8 +27,10 @@ test('multiple catalog matches receive a reviewed conversational comparison', fu
     ChatbotEvidenceAgent::fake([['evidence_ids' => ['product:'.$first->id, 'product:'.$second->id], 'answer' => $answer]])->preventStrayPrompts();
     ChatbotValidationAgent::fake([['verdict' => 'approve']])->preventStrayPrompts();
 
-    $this->postJson('/chatbot', ['message' => 'Compare Atlas SSD versus Orion SSD prices'])
-        ->assertOk()->assertJsonPath('message', $answer)->assertJsonPath('source', 'gemini');
+    $response = $this->postJson('/chatbot', ['message' => 'Compare Atlas SSD versus Orion SSD prices'])
+        ->assertOk()->assertJsonPath('presentation.intro', 'Atlas SSD has the lower listed price. What capacity do you need?')
+        ->assertJsonPath('source', 'gemini');
+    expect($response->json('message'))->toContain('Price: PHP 2,000.00', 'Price: PHP 3,000.00');
 
     ChatbotEvidenceAgent::assertPromptedTimes(1);
     ChatbotValidationAgent::assertPromptedTimes(1);
@@ -268,8 +270,9 @@ test('recommendations use budget eligible alternatives and explain only supplied
     ChatbotEvidenceAgent::fake([['evidence_ids' => ['product:'.$product->id], 'answer' => $answer]])->preventStrayPrompts();
     ChatbotValidationAgent::fake([['verdict' => 'approve']])->preventStrayPrompts();
 
-    $this->postJson('/chatbot', ['message' => 'Recommend gaming GPU under PHP 15000, not Intel'])
-        ->assertOk()->assertJsonPath('message', $answer)->assertJsonPath('source', 'gemini');
+    $response = $this->postJson('/chatbot', ['message' => 'Recommend gaming GPU under PHP 15000, not Intel'])
+        ->assertOk()->assertJsonPath('source', 'gemini');
+    expect($response->json('message'))->toContain('dual fan cooling', 'I cannot infer gaming performance from that alone.', 'Which games and monitor resolution will you use?', 'Price: PHP 12,000.00');
 
     ChatbotEvidenceAgent::assertPrompted(fn ($prompt) => str_contains($prompt->prompt, 'Dual fan cooling')
         && ! str_contains($prompt->prompt, 'Intel GPU') && ! str_contains($prompt->prompt, 'Orion GPU'));
@@ -284,7 +287,8 @@ test('unclear selection requests use scope generation and review within the thre
     ChatbotValidationAgent::fake([['verdict' => 'approve']])->preventStrayPrompts();
 
     $this->postJson('/chatbot', ['message' => 'Help me choose GPU under PHP 15000'])
-        ->assertOk()->assertJsonPath('source', 'gemini')->assertJsonPath('message', 'Atlas GPU is PHP 12,000. What will you use it for?');
+        ->assertOk()->assertJsonPath('source', 'gemini')->assertJsonPath('presentation.intro', 'What will you use it for?')
+        ->assertJsonPath('presentation.products.0.id', $product->id);
 
     ChatbotIntentAgent::assertPromptedTimes(1);
     ChatbotEvidenceAgent::assertPromptedTimes(1);

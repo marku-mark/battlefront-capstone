@@ -23,8 +23,6 @@ class ChatbotOrchestrationService
 {
     private const EMPTY_MESSAGE = 'Please enter a question about Battlefront products, orders, stores, payment methods, pickup, or delivery.';
 
-    private const UNSUPPORTED_INQUIRY = 'I can only help with Battlefront products, your orders, store information, payment methods, pickup, and delivery.';
-
     private const NO_PRODUCT_MATCH = "I couldn't find a matching product in the current Battlefront catalog. Please try the product name, brand, category, or tag.";
 
     private const UNAUTHENTICATED_ORDER = 'Please sign in with a customer account to check order status.';
@@ -119,7 +117,7 @@ class ChatbotOrchestrationService
         if ((new CategorizeChatbotQuery)->isOffScopeCommand($normalizedMessage)) {
             $trace->scope = 'unsupported';
 
-            return $this->fallback(ChatbotQueryCategory::Unsupported, self::UNSUPPORTED_INQUIRY);
+            return $this->fallback(ChatbotQueryCategory::Unsupported, ChatbotLocalizedResponse::SUPPORTED_TOPICS);
         }
 
         $privateSupport = $this->boundary->isPrivateSupport($normalizedMessage);
@@ -174,7 +172,7 @@ class ChatbotOrchestrationService
 
         if ($category === ChatbotQueryCategory::Unsupported) {
             if ((new CategorizeChatbotQuery)->isBlocked($message) || ! $this->language->classifierCandidate($message)) {
-                return $this->fallback($category, self::UNSUPPORTED_INQUIRY);
+                return $this->fallback($category, ChatbotLocalizedResponse::SUPPORTED_TOPICS);
             }
             $inferred = $this->chatbotAiAdapter->classify($message);
             $classifiedByAi = true;
@@ -186,7 +184,7 @@ class ChatbotOrchestrationService
             if ($inferred['outcome'] === 'unsupported') {
                 $trace->scope = 'unsupported';
 
-                return $this->fallback($category, self::UNSUPPORTED_INQUIRY);
+                return $this->fallback($category, ChatbotLocalizedResponse::SUPPORTED_TOPICS);
             }
             $intent = ChatbotIntentAgent::INTENTS[$inferred['intent']];
             if (config('ai_integration.advice_enabled') && in_array($inferred['intent'], ['catalog_recommendation', 'component_compatibility'], true)) {
@@ -415,7 +413,7 @@ class ChatbotOrchestrationService
                 : self::ORDER_NOT_FOUND,
             ChatbotQueryCategory::Store => self::STORE_INFORMATION_UNAVAILABLE,
             ChatbotQueryCategory::Faq => self::FAQ_INFORMATION_UNAVAILABLE,
-            ChatbotQueryCategory::Unsupported => self::UNSUPPORTED_INQUIRY,
+            ChatbotQueryCategory::Unsupported => ChatbotLocalizedResponse::SUPPORTED_TOPICS,
         };
     }
 
