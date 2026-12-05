@@ -90,3 +90,57 @@ test('reply comparisons reject malformed report files', function () {
 
     Http::assertNothingSent();
 });
+
+test('reply prompt comparisons require matched staging evidence before writing review files', function (string $scenario) {
+    $disk = $this->fakeIsolatedStorage('local');
+    $validation = ['stage' => 'validation', 'status' => 'completed'];
+    $helper = ['stage' => 'reply_prompt', 'status' => 'completed'];
+    $catalogTurn = ['message' => 'The current price is PHP 2,000.', 'language' => 'en', 'reply_path' => 'generated',
+        'reply_prompt_eligible' => true, 'stages' => [$validation]];
+    $controlTurn = ['message' => 'Please sign in to check your order.', 'language' => 'en', 'reply_path' => 'deterministic',
+        'reply_prompt_eligible' => false, 'stages' => []];
+    $baseline = [
+        'dataset_hash' => str_repeat('a', 64), 'configured_model' => 'model', 'configuration' => ['enabled' => true],
+        'mode' => 'live', 'split' => 'held_out', 'staging_comparison' => true, 'pipeline_version' => str_repeat('b', 64),
+        'pipeline_stable_before_after' => true, 'catalog_version' => 'public-fixture-v1', 'catalog_fingerprint' => str_repeat('c', 64),
+        'catalog_stable_before_after' => true, 'reply_prompt_template_revision' => null, 'reply_prompt_languages' => ['en'],
+        'results' => [
+            ['id' => 'price', 'run' => 1, 'language' => 'en', 'answer_hash' => str_repeat('d', 64),
+                'questions' => ['How much is the Atlas SSD?'], 'turns' => [$catalogTurn]],
+            ['id' => 'order-control', 'run' => 1, 'language' => 'en', 'answer_hash' => str_repeat('e', 64),
+                'questions' => ['Where is my order?'], 'turns' => [$controlTurn]],
+        ],
+    ];
+    $candidate = [...$baseline, 'reply_prompt_template_revision' => 'catalog-reply-v1'];
+    $candidate['results'][0]['turns'][0]['stages'] = [$helper, $validation];
+    match ($scenario) {
+        'catalog change' => $candidate['catalog_fingerprint'] = str_repeat('f', 64),
+        'pipeline change' => $candidate['pipeline_version'] = str_repeat('f', 64),
+        'wrong split' => $candidate['split'] = 'development',
+        'helper in baseline' => $baseline['results'][0]['turns'][0]['stages'][] = $helper,
+        'unassisted' => $candidate['results'][0]['turns'][0]['stages'] = [$validation],
+        'unreviewed' => $candidate['results'][0]['turns'][0]['stages'] = [$helper],
+        'fallback' => $candidate['results'][0]['turns'][0]['reply_path'] = 'fallback',
+        'helper on control' => $candidate['results'][1]['turns'][0]['stages'][] = $helper,
+        'eligibility mismatch' => $candidate['results'][0]['turns'][0]['reply_prompt_eligible'] = false,
+        'new question' => $candidate['results'][0]['questions'][0] = 'How much is a graphics card?',
+        default => null,
+    };
+    $disk->put('baseline.json', json_encode($baseline, JSON_THROW_ON_ERROR));
+    $disk->put('candidate.json', json_encode($candidate, JSON_THROW_ON_ERROR));
+    $arguments = ['baseline' => $disk->path('baseline.json'), 'candidate' => $disk->path('candidate.json')];
+    if ($scenario !== 'missing option') {
+        $arguments['--compare-reply-prompt'] = true;
+    }
+
+    expect(Artisan::call('chatbot:compare-replies', $arguments))->toBe($scenario === 'matched' ? 0 : 1);
+    if ($scenario === 'matched') {
+        $comparison = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+        expect($comparison['summary']['en']['pairs'])->toBe(2)
+            ->and($comparison['assisted_summary']['en']['pairs'])->toBe(1);
+    } else {
+        expect($disk->allFiles('chatbot-reply-comparisons'))->toBe([]);
+    }
+    Http::assertNothingSent();
+})->with(['matched', 'missing option', 'catalog change', 'pipeline change', 'wrong split', 'helper in baseline',
+    'unassisted', 'unreviewed', 'fallback', 'helper on control', 'eligibility mismatch', 'new question']);

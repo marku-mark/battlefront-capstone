@@ -1,0 +1,8 @@
+# Python runtime assistance for Battlefront’s chatbot
+
+- P1 — Add a stateless, authenticated FastAPI prompt endpoint in the sibling `chatbot-langauge` repository. Accept only bounded public catalog metadata.
+- P2 — Prepare wording instructions for English, Tagalog, Cebuano/Bisaya, and Hiligaynon. Use Laravel’s resolved reply type and follow-up decisions. Evaluate dialogue suggestions independently through the existing offline replay.
+- P3 — Route eligible single-section catalog drafting through the Python helper behind a language allowlist and a flag that defaults off. Keep Gemini invocation, grounding, review, cards, authorization, and budgets in Laravel. Fall back to the existing prompt on Python failure.
+- P4 — Compare current and assisted prompts in an approved staging run with a pinned model and catalog. Review at least 30 held-out pairs per enabled language and require 60% preference among non-tied pairs and zero grounding/privacy regressions. Require 95% accepted dialogue suggestion precision and a five-point gain before considering a separate dialogue rollout.
+- P5 — Verify both repositories locally with fakes. Before activation, verify private ingress and p95 ≤150 ms, confirm unchanged provider calls, and obtain separate rollout approval.
+- P6 — Activate all four languages in the local workspace on developer request. Start FastAPI on loopback HTTPS, provision a dedicated shared token in ignored environment files, and verify authorized and unauthorized requests before enabling Laravel. Scope the local certificate trust to the loopback client. Keep P4 and P5 as staging and release gates.

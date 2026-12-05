@@ -204,7 +204,7 @@ test('dialogue replay applies a matching public resume but observation leaves th
     $chat = app(ChatbotConversation::class);
     $productReply = $chat->respond('What is the price of Harbor Mouse?', null, null, 'python-dialogue');
     $store = $chat->respond('Where is the Sagay branch?', null, $productReply['context_token'], 'python-dialogue');
-    $phrase = 'Can we pick up the product question?';
+    $phrase = 'Can we continue the product question?';
     $hint = ['operation' => 'resume_topic', 'topic' => 'product', 'model_version' => $version];
     Http::fake([$origin => Http::response($hint)]);
 
@@ -239,6 +239,113 @@ test('dialogue replay applies a matching public resume but observation leaves th
     $invalid = $chat->respond($phrase, null, $store['context_token'], 'python-dialogue');
     expect($invalid['message'])->toBe($baseline['message']);
     Http::assertSentCount(1);
+});
+
+test('explicit product resumption beats pickup routing and uses current catalog facts', function (bool $mobile) {
+    config(['ai_integration.dialogue_repair' => true, 'ai_integration.dialogue_hint' => [
+        'mode' => 'observe', 'origin' => 'https://dialogue.test', 'token' => 'test-only', 'model_version' => str_repeat('a', 64),
+    ]]);
+    Http::fake();
+    $product = Product::factory()->available()->create(['name' => 'Harbor Mouse', 'price' => 1000, 'discount_price' => null]);
+    Branch::factory()->create(['city' => 'Sagay City', 'address' => 'Verified branch address']);
+    if (! $mobile) {
+        $this->withSession([]);
+        $this->withCredentials()->withCookie(config('session.cookie'), session()->getId());
+    }
+    $endpoint = $mobile ? '/api/v1/chatbot' : '/chatbot';
+    $key = $mobile ? 'data.' : '';
+    $send = fn (string $message, ?string $context = null) => $this->postJson($endpoint, ['message' => $message, 'context_token' => $context])->assertOk();
+
+    $first = $send('What is the price of Harbor Mouse?');
+    $interruption = $send('Where is the Sagay branch?', $first->json($key.'context_token'));
+    $token = $interruption->json($key.'context_token');
+    expect($interruption->json($key.'message'))->toContain('Verified branch address');
+    $product->update(['price' => 1350]);
+
+    expect($send('Can we pick up the product question?', $token)->json($key.'message'))
+        ->toContain('Harbor Mouse', '1,350.00')->not->toContain('1,000.00', 'checkout');
+    expect($send('Can I pick up my purchase?', $token)->json($key.'message'))->toContain('pickup', 'checkout');
+    $private = $send('Can we continue with the product question and check my order BF-123456?', $token);
+    expect($private->json($key.'message'))->toContain('sign in')->not->toContain('Harbor Mouse');
+    $private->assertJsonPath($key.'retain_in_browser', false);
+
+    $this->travel(61)->seconds();
+    $product->update(['is_active' => false]);
+    $send('Could we go back to the earlier product question?', $token)
+        ->assertJsonPath($key.'presentation.clarification', true)
+        ->assertJsonPath($key.'message', 'Which product do you mean? Please provide its catalog name.');
+    Http::assertNothingSent();
+})->with(['web' => false, 'mobile' => true]);
+
+test('localized repeat reuses the active public FAQ without asking Python', function (string $language, string $phrase) {
+    config(['ai_integration.dialogue_repair' => true, 'ai_integration.dialogue_hint' => [
+        'mode' => 'observe', 'origin' => 'https://dialogue.test', 'token' => 'test-only', 'model_version' => str_repeat('a', 64),
+    ]]);
+    Http::fake();
+    $faq = ChatbotKnowledge::factory()->create([
+        'category' => ChatbotCategory::Faq, 'question_pattern' => 'How do I use PC Builder?',
+        'response_template' => 'Open PC Builder to select compatible parts.',
+    ]);
+    $chat = app(ChatbotConversation::class);
+
+    $first = $chat->respond('How do I use PC Builder? Reply in '.$language.'.', null, null, 'faq-repeat');
+    $faq->update(['response_template' => 'Open PC Builder from the navigation menu.']);
+    $repeat = $chat->respond($phrase, null, $first['context_token'], 'faq-repeat');
+
+    expect($first['message'])->toContain('PC Builder')
+        ->and($repeat['message'])->toContain('Open PC Builder from the navigation menu.')
+        ->and($repeat['language'])->toBe($first['language'])
+        ->and(array_column($repeat['presentation']['actions'], 'kind'))->toContain('builder');
+    $faq->update(['is_active' => false]);
+    $removed = $chat->respond($phrase, null, $repeat['context_token'], 'faq-repeat');
+    expect($removed['presentation']['clarification'])->toBeTrue()
+        ->and($removed['message'])->not->toContain('Open PC Builder from the navigation menu.');
+    Http::assertNothingSent();
+})->with([
+    ['English', 'Could you recap that for me?'],
+    ['Tagalog', 'Ulitin na lang po.'],
+    ['Cebuano', 'Palihog usab.'],
+    ['Hiligaynon', 'Liwat palihog.'],
+]);
+
+test('a removed branch is never replaced with another branch on repeat', function () {
+    config(['ai_integration.dialogue_repair' => true]);
+    Http::fake();
+    $branch = Branch::factory()->create(['city' => 'Sagay City', 'address' => 'First branch address']);
+    Branch::factory()->create(['city' => 'Escalante City', 'address' => 'Unrelated branch address']);
+    $chat = app(ChatbotConversation::class);
+    $first = $chat->respond('Where is the Sagay branch?', null, null, 'branch-repeat');
+    expect($first['message'])->toContain('First branch address');
+
+    $branch->delete();
+    $repeat = $chat->respond('Could you say it once more?', null, $first['context_token'], 'branch-repeat');
+
+    expect($repeat['message'])->toBe('Which Battlefront branch do you mean? Please provide its city.')
+        ->and($repeat['presentation']['clarification'])->toBeTrue();
+    Http::assertNothingSent();
+});
+
+test('explicit public follow-ups never guess an expired or ambiguous product', function () {
+    config(['ai_integration.dialogue_repair' => true]);
+    Http::fake();
+    $products = Product::factory()->available()->count(2)->create();
+    $token = app(ChatbotConversationToken::class)->encode([
+        'active' => 'product', 'references' => ['product' => $products->modelKeys()], 'language' => 'en',
+    ], 'repeat-products:guest');
+    $chat = app(ChatbotConversation::class);
+
+    $reply = $chat->respond('Could you repeat that once more?', null, $token, 'repeat-products');
+    expect($reply['presentation']['clarification'])->toBeTrue()
+        ->and(array_column($reply['presentation']['choices'], 'question'))->toBe($products->pluck('name')->all());
+
+    $foreign = $chat->respond('Can we pick up the product question?', null, $token, 'foreign-products');
+    expect($foreign['message'])->toBe('Which product do you mean? Please provide its catalog name.')
+        ->and($foreign['presentation']['choices'])->toBe([]);
+    $this->travel(16)->minutes();
+    $expired = $chat->respond('Can we pick up the product question?', null, $token, 'repeat-products');
+    expect($expired['message'])->toBe($foreign['message'])
+        ->and($expired['presentation']['choices'])->toBe([]);
+    Http::assertNothingSent();
 });
 
 test('dialogue replay offers choices only for current eligible product references', function () {
@@ -590,4 +697,51 @@ test('knowledge deactivated during a conversation cannot answer the next turn', 
 
     expect($second['source'])->toBe('fallback')->and($second['message'])->toContain('currently unavailable');
     ChatbotResponseAgent::assertNeverPrompted();
+});
+
+test('repeating finished FAQ guidance requires one current match for the original question', function (string $change) {
+    config(['ai_integration.dialogue_repair' => true]);
+    $question = 'How do I search for products?';
+    $knowledge = ChatbotKnowledge::factory()->create([
+        'category' => ChatbotCategory::Faq, 'question_pattern' => $question, 'response_template' => 'Use the catalog search box.',
+    ]);
+    ChatbotKnowledge::factory()->create([
+        'category' => ChatbotCategory::Faq,
+        'question_pattern' => 'How do I search for products by brand?', 'response_template' => 'Use the brand filters.',
+    ]);
+    $chat = app(ChatbotConversation::class);
+    $first = $chat->respond($question, null, null, 'repeat-faq');
+    expect($first['message'])->toContain('Use the catalog search box.');
+    if ($change === 'deactivated') {
+        $knowledge->update(['is_active' => false]);
+    } else {
+        ChatbotKnowledge::factory()->create([
+            'category' => ChatbotCategory::Faq, 'question_pattern' => $question, 'response_template' => 'Use another search box.',
+        ]);
+    }
+
+    $repeat = $chat->respond('Could you repeat that once more?', null, $first['context_token'], 'repeat-faq');
+
+    expect($repeat['presentation']['clarification'])->toBeTrue()
+        ->and($repeat['message'])->not->toContain('Use the brand filters.', 'Use the catalog search box.', 'Use another search box.');
+    Http::assertNothingSent();
+})->with(['deactivated', 'ambiguous']);
+
+test('new application rule guidance clears the previously answered managed FAQ', function () {
+    config(['ai_integration.dialogue_repair' => true]);
+    $question = 'How do I search for products?';
+    ChatbotKnowledge::factory()->create([
+        'category' => ChatbotCategory::Faq, 'question_pattern' => $question, 'response_template' => 'Use the catalog search box.',
+    ]);
+    $chat = app(ChatbotConversation::class);
+    $first = $chat->respond($question, null, null, 'rule-after-faq');
+    $rule = $chat->respond('What payment methods do you accept?', null, $first['context_token'], 'rule-after-faq');
+    $state = app(ChatbotConversationToken::class)->decode($rule['context_token'], 'rule-after-faq:guest');
+    $repeat = $chat->respond('Could you repeat that once more?', null, $rule['context_token'], 'rule-after-faq');
+
+    expect($state['active'])->toBe('faq')
+        ->and($state)->not->toHaveKey('faq_question')
+        ->and($repeat['presentation']['clarification'])->toBeTrue()
+        ->and($repeat['message'])->not->toContain('Use the catalog search box.');
+    Http::assertNothingSent();
 });

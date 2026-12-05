@@ -21,6 +21,8 @@ class ChatbotFailureTrace
 
     public ?string $languageHint = null;
 
+    public bool $replyPromptEligible = false;
+
     /** @var array{outcome: string, language: string|null, duration_ms: int|null}|null */
     public ?array $languageHintObservation = null;
 
@@ -61,6 +63,7 @@ class ChatbotFailureTrace
         $this->draftReason = null;
         $this->typedClaimFailure = null;
         $this->languageHint = null;
+        $this->replyPromptEligible = false;
         $this->languageHintObservation = null;
         $this->dialogueFeatures = null;
         $this->dialogueHint = null;

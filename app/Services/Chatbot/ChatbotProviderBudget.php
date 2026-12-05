@@ -301,7 +301,7 @@ class ChatbotProviderBudget
 
     public function recordStage(string $stage, string $status, int $durationMs = 0): void
     {
-        if (! in_array($stage, ['scope', 'generation', 'validation', 'qdrant', 'neo4j', 'dialogue_hint'], true) || ! in_array($status, ['completed', 'abstained', 'failed', 'cache_hit', 'cache_miss', 'disabled', 'unsafe_query', 'empty_query', 'circuit_open', 'no_current_seeds', 'invalid_configuration', 'deadline_exceeded', 'provider_http', 'transport', 'invalid_response', 'embedding_budget', 'local_or_embedding_failure'], true)) {
+        if (! in_array($stage, ['scope', 'generation', 'validation', 'qdrant', 'neo4j', 'dialogue_hint', 'reply_prompt'], true) || ! in_array($status, ['completed', 'abstained', 'failed', 'cache_hit', 'cache_miss', 'disabled', 'unsafe_query', 'empty_query', 'circuit_open', 'no_current_seeds', 'invalid_configuration', 'deadline_exceeded', 'provider_http', 'transport', 'invalid_response', 'embedding_budget', 'local_or_embedding_failure'], true)) {
             return;
         }
         $trace = app(ChatbotFailureTrace::class);
@@ -314,7 +314,7 @@ class ChatbotProviderBudget
         try {
             $prefix = 'chatbot:stage:'.now()->format('Ymd').':'.$stage.':';
             $metrics = [$status => 1, 'duration_ms' => max(0, $durationMs)];
-            if ($stage === 'dialogue_hint') {
+            if (in_array($stage, ['dialogue_hint', 'reply_prompt'], true)) {
                 $bucket = array_find(self::DIALOGUE_LATENCY_BOUNDS_MS, fn (int $bound): bool => $durationMs <= $bound);
                 $metrics['latency_'.($bucket ?? 'over')] = 1;
             }

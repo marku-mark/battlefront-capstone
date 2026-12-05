@@ -27,6 +27,14 @@ return [
         'token' => env('CHATBOT_DIALOGUE_HINT_TOKEN'),
         'model_version' => env('CHATBOT_DIALOGUE_HINT_MODEL_VERSION'),
     ],
+    'reply_prompt' => [
+        'enabled' => env('CHATBOT_REPLY_PROMPT_ENABLED', false),
+        'origin' => env('CHATBOT_REPLY_PROMPT_ORIGIN'),
+        'token' => env('CHATBOT_REPLY_PROMPT_TOKEN'),
+        'local_ca_bundle' => env('CHATBOT_REPLY_PROMPT_LOCAL_CA_BUNDLE'),
+        'template_revision' => env('CHATBOT_REPLY_PROMPT_TEMPLATE_REVISION', 'catalog-reply-v1'),
+        'languages' => array_filter(array_map('trim', explode(',', (string) env('CHATBOT_REPLY_PROMPT_LANGUAGES', '')))),
+    ],
     'failure_review' => [
         'enabled' => env('CHATBOT_FAILURE_REVIEW_ENABLED', true),
         'samples_enabled' => env('CHATBOT_FAILURE_REVIEW_SAMPLES_ENABLED', false),

@@ -129,6 +129,17 @@ class ChatbotDiagnostics extends Command
             $dialogueRows[] = [$bucket, Cache::get($dialoguePrefix.'latency_'.$bucket, 0)];
         }
         $this->table(['Dialogue helper latency bucket upper bound (ms)', 'Calls'], $dialogueRows);
+        $promptPrefix = 'chatbot:stage:'.now()->format('Ymd').':reply_prompt:';
+        $this->table(['Python reply prompt', 'Value'], [
+            ['Enabled', config('ai_integration.reply_prompt.enabled') ? 'yes' : 'no'],
+            ['Completed', Cache::get($promptPrefix.'completed', 0)],
+            ['Invalid or unavailable', Cache::get($promptPrefix.'invalid_response', 0)],
+        ]);
+        $promptRows = [];
+        foreach ([...ChatbotProviderBudget::DIALOGUE_LATENCY_BOUNDS_MS, 'over'] as $bucket) {
+            $promptRows[] = [$bucket, Cache::get($promptPrefix.'latency_'.$bucket, 0)];
+        }
+        $this->table(['Python reply prompt latency bucket upper bound (ms)', 'Calls'], $promptRows);
         $skipRows = [];
         foreach (['qdrant', 'neo4j'] as $provider) {
             foreach (['disabled', 'unsafe_query', 'empty_query', 'circuit_open', 'no_current_seeds', 'invalid_configuration', 'deadline_exceeded', 'provider_http', 'transport', 'invalid_response', 'embedding_budget', 'local_or_embedding_failure'] as $reason) {

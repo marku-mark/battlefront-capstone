@@ -32,6 +32,7 @@ pest()->extend(TestCase::class)
             'ai_integration.offline' => false,
             'ai_integration.language_hint.mode' => 'off',
             'ai_integration.dialogue_hint.mode' => 'off',
+            'ai_integration.reply_prompt.enabled' => false,
             'ai_integration.model_led' => false,
             'ai_integration.multipart' => false,
             'ai_integration.dialogue_repair' => false,

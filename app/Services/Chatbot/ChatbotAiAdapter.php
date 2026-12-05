@@ -253,6 +253,11 @@ class ChatbotAiAdapter
         $started = hrtime(true);
         $reviewRequired = $typed || config('ai_integration.adaptive') || config('ai_integration.model_led') || config('ai_integration.full_catalog_pipeline') || config('ai_integration.gemini.validation_enabled');
         $reviewAllowance = $reviewRequired ? (config('ai_integration.full_catalog_pipeline') ? 5 : (int) config('ai_integration.gemini.validation_timeout_seconds', 5)) : 0;
+        $replyInstructions = $scopeChecked && $reviewRequired && $reviewAllowance > 0
+            && ! isset($context['parts']) && ! isset($context['clarification'])
+            && ($context['products'] ?? []) !== [] && $budget->remainingSeconds() > $reviewAllowance + 1
+            ? app(ChatbotReplyPrompt::class)->instructions($intent, $language, $budget)
+            : null;
         $responseTimeout = max(1, min(60, (config('ai_integration.full_catalog_pipeline') ? 8 : (int) config('ai_integration.gemini.response_timeout_seconds', 9)), $budget->remainingSeconds() - $reviewAllowance));
         $currentStage = 'generation';
         $stageStarted = hrtime(true);
@@ -261,7 +266,7 @@ class ChatbotAiAdapter
         try {
             $examples = config('ai_integration.localization_enabled', true) ? app(ChatbotReviewedWording::class)->examples($language) : [];
             $agent = isset($context['parts']) ? new ChatbotMultipartAnswerAgent([], $examples)
-                : new ChatbotEvidenceAgent(array_keys($evidence), $examples, openingOnly: $openingOnly);
+                : new ChatbotEvidenceAgent(array_keys($evidence), $examples, openingOnly: $openingOnly, replyInstructions: $replyInstructions);
             $providerStarted = hrtime(true);
             $response = $this->promptWithFallback($agent, $prompt, 'response', $responseTimeout, fundReview: $reviewAllowance > 0);
             $providerMs = (int) ((hrtime(true) - $providerStarted) / 1_000_000);

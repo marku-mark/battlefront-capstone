@@ -26,7 +26,7 @@ use Illuminate\Support\Sleep;
 use Illuminate\Validation\Rule;
 use JsonException;
 
-#[Signature('chatbot:evaluate {--dataset= : JSON cases; defaults to the bundled multilingual corpus} {--runs=1 : Repeat each case between one and three times} {--live : Explicitly allow configured public provider calls} {--require-generated : Require generation on every labeled generated turn, or at least one turn for an unlabeled smoke run} {--reviews= : JSON human reviews bound to answer hashes} {--language-hints= : Offline synthetic language hint replay} {--dialogue-hints= : Offline synthetic dialogue hint replay} {--staging-comparison : Run a pinned live evaluation with local retrieval} {--live-language-hint : Use the configured private Python helper in a staging comparison} {--model= : Gemini model override for an explicitly live benchmark only} {--split= : development or held_out cases} {--catalog-version=unversioned : Operator supplied frozen public catalog identifier} {--max-provider-calls=30 : Maximum planned text calls in an explicitly live run} {--prepare-reviews : Write a private hash-bound fluent-speaker review packet} {--pause-ms=0 : Optional delay between live turns, at most 30000 ms}')]
+#[Signature('chatbot:evaluate {--dataset= : JSON cases; defaults to the bundled multilingual corpus} {--runs=1 : Repeat each case between one and three times} {--live : Explicitly allow configured public provider calls} {--require-generated : Require generation on every labeled generated turn, or at least one turn for an unlabeled smoke run} {--reviews= : JSON human reviews bound to answer hashes} {--language-hints= : Offline synthetic language hint replay} {--dialogue-hints= : Offline synthetic dialogue hint replay} {--staging-comparison : Run a pinned live evaluation with local retrieval} {--live-language-hint : Use the configured private Python helper in a staging comparison} {--live-reply-prompt : Use the configured Python reply prompt in a staging comparison} {--model= : Gemini model override for an explicitly live benchmark only} {--split= : development or held_out cases} {--catalog-version=unversioned : Operator supplied frozen public catalog identifier} {--max-provider-calls=30 : Maximum planned text calls in an explicitly live run} {--prepare-reviews : Write a private hash-bound fluent-speaker review packet} {--pause-ms=0 : Optional delay between live turns, at most 30000 ms}')]
 #[Description('Evaluate public multilingual conversations and emit a JSON report; offline by default')]
 class EvaluateChatbot extends Command
 {
@@ -57,6 +57,7 @@ class EvaluateChatbot extends Command
         }
         $stagingComparison = (bool) $this->option('staging-comparison');
         $liveHint = (bool) $this->option('live-language-hint');
+        $liveReplyPrompt = (bool) $this->option('live-reply-prompt');
         if ($stagingComparison && (! $this->option('live') || ! app()->environment('staging')
             || ! config('ai_integration.staging_evaluation_enabled') || $model === null
             || $this->option('catalog-version') === 'unversioned')) {
@@ -68,6 +69,11 @@ class EvaluateChatbot extends Command
         if ($liveHint && (! $stagingComparison || ! in_array($hintMode, ['observe', 'enabled'], true)
             || ! app(ChatbotLanguageHint::class)->configured())) {
             $this->error('Live hints require a staging comparison and an explicitly configured, versioned Python helper in observe or enabled mode.');
+
+            return self::FAILURE;
+        }
+        if ($liveReplyPrompt && (! $stagingComparison || ! config('ai_integration.reply_prompt.enabled'))) {
+            $this->error('Live reply prompts require a staging comparison and explicitly enabled Python reply prompts.');
 
             return self::FAILURE;
         }
@@ -275,7 +281,8 @@ class EvaluateChatbot extends Command
                 'ai_integration.evaluation' => true, 'ai_integration.failure_review.enabled' => false,
                 'ai_integration.language_hint.replay' => $hintReplay['hints'] ?? null,
                 'ai_integration.dialogue_hint.replay_version' => $dialogueReplay['model_version'] ?? null,
-                'ai_integration.language_hint.live_evaluation' => $liveHint]);
+                'ai_integration.language_hint.live_evaluation' => $liveHint,
+                'ai_integration.reply_prompt.live_evaluation' => $liveReplyPrompt]);
             if ($model !== null) {
                 config(['ai_integration.gemini.model' => $model, 'ai_integration.gemini.fallback_enabled' => false]);
             }
@@ -327,6 +334,7 @@ class EvaluateChatbot extends Command
                         'retrieval' => $trace->retrieval, 'understanding' => $trace->understanding, 'branch_searches' => $trace->branchSearches,
                         'language_hint' => $trace->languageHint,
                         'language_hint_observation' => $trace->languageHintObservation,
+                        'reply_prompt_eligible' => $trace->replyPromptEligible,
                         'dialogue_features' => $trace->dialogueFeatures,
                         'dialogue_hint' => $trace->dialogueHint,
                         'provider_responses' => $trace->providerResponses, 'stages' => $trace->stages,
@@ -620,6 +628,8 @@ class EvaluateChatbot extends Command
             'dialogue_hint_model' => $dialogueReplay['model_version'] ?? null,
             'configured_model' => $evaluatedConfiguration['gemini']['model'],
             'staging_comparison' => $stagingComparison,
+            'reply_prompt_template_revision' => $liveReplyPrompt ? $evaluatedConfiguration['reply_prompt']['template_revision'] : null,
+            'reply_prompt_languages' => array_values(array_intersect(['en', 'tl', 'ceb', 'hil'], $evaluatedConfiguration['reply_prompt']['languages'])),
             'language_hint_mode' => $liveHint ? $hintMode : ($hintReplay === [] ? 'off' : 'replay'),
             'language_hint_model' => $liveHint ? $evaluatedConfiguration['language_hint']['model_version'] : ($hintReplay['model_version'] ?? null),
             'language_hint_languages' => app(ChatbotLanguageHint::class)->allowedLanguages(),

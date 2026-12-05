@@ -15,13 +15,17 @@ class ResolveFaqContext
     ) {}
 
     /** @return array{knowledge: list<array{question_pattern: string, response_template: string}>} */
-    public function execute(string $message, string $language = 'en', bool $allowSemantic = true): array
+    public function execute(string $message, string $language = 'en', bool $allowSemantic = true, bool $exactOnly = false): array
     {
         if (! $this->boundary->execute($message)['eligible_for_faq']) {
             return ['knowledge' => []];
         }
 
-        $matches = ($this->knowledge ?? app(MatchChatbotKnowledge::class))->bestMatches($message, allowSemantic: $allowSemantic);
+        $knowledge = $this->knowledge ?? app(MatchChatbotKnowledge::class);
+        $matches = $exactOnly
+            ? array_values(array_filter($knowledge->execute($message, exactOnly: true),
+                fn (array $match): bool => $match['question_pattern'] === $message))
+            : $knowledge->bestMatches($message, allowSemantic: $allowSemantic);
         $records = $language !== 'en' && config('ai_integration.localization_enabled')
             ? ChatbotKnowledge::query()->active()->whereIn('id', array_column($matches, 'id'))->get()->keyBy('id') : collect();
 

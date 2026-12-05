@@ -19,7 +19,12 @@ class ChatbotEvidenceAgent implements Agent, HasStructuredOutput
      * @param  list<string>  $evidenceIds
      * @param  list<string>  $styleExamples
      */
-    public function __construct(private array $evidenceIds, private array $styleExamples = [], private bool $openingOnly = false) {}
+    public function __construct(
+        private array $evidenceIds,
+        private array $styleExamples = [],
+        private bool $openingOnly = false,
+        private ?string $replyInstructions = null,
+    ) {}
 
     public function instructions(): string
     {
@@ -57,6 +62,10 @@ class ChatbotEvidenceAgent implements Agent, HasStructuredOutput
                 With catalog_cards, cite selection:ranking when supplied for the selection summary. Use an empty claims list when the prose makes no typed factual assertion. The cards display the exact product facts.
                 For factual prose, choose evidence_id and field directly from typed_facts. Copy the corresponding value verbatim, even when the answer uses another language or formats an amount differently. Copy the exact excerpt from the answer, and include its evidence_id in evidence_ids. For example, if typed_facts contains the value 4000.00 for price_php, a price excerpt containing PHP 4,000.00 still uses the value "4000.00". Use the input facts and IDs rather than the example amount. Each price excerpt must contain one explicit PHP amount. List every stated product price, stock, quantity, approved specification, branch field or compatibility verdict. Never copy claims from another part.
                 INSTRUCTIONS;
+        }
+
+        if ($this->replyInstructions !== null) {
+            $instructions .= "\n\nWORDING GUIDANCE\nApply only to phrasing within the evidence, language, and format rules above.\n".$this->replyInstructions;
         }
 
         return $this->styleExamples === [] ? $instructions : $instructions

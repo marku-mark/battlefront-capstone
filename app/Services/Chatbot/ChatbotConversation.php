@@ -195,18 +195,29 @@ class ChatbotConversation
         }
         $message = $wording->withoutGreeting($message);
         $repeatPattern = '/^(?:please )?(?:explain (?:that|it)(?: more)? simply|say (?:that|it) again|rephrase(?: that)?|simplify(?: that)?)[.!?]*$/iu';
+        $explicitFollowUp = false;
         if (config('ai_integration.dialogue_repair')) {
             $originalQuery = $this->language->withoutLanguageRequest($message);
             $selectedLanguage = $state['language_preference'] ?? $currentLanguage ?? $state['language'] ?? 'en';
-            $topic = $this->publicResumeTopic($originalQuery);
-            $hint = $allowDialogueHint && $topic === null && preg_match($repeatPattern, $originalQuery) !== 1
+            $eligible = $allowDialogueHint && ! app(ClassifyChatbotInquiry::class)->isPrivateSupport($originalQuery)
+                && ! $this->categorizer->isOffScopeCommand($originalQuery);
+            $topic = $eligible ? $this->publicResumeTopic($originalQuery) : null;
+            $repeat = $eligible && $this->isPublicRepeat($originalQuery);
+            $explicitFollowUp = $topic !== null || $repeat;
+            $hint = $eligible && ! $explicitFollowUp && preg_match($repeatPattern, $originalQuery) !== 1
                 ? app(ChatbotDialogueHint::class)->suggest($originalQuery, $state, $selectedLanguage) : null;
             $operation = $hint['operation'] ?? null;
             $topic ??= $operation === 'resume_topic' ? $hint['topic'] : null;
             $resume = $topic === null ? null : $this->resumePublicTopic($topic, $state);
             if ($resume !== null) {
                 $state = $resume;
+            }
+            $active = $state['active'] ?? null;
+            if ($explicitFollowUp || $resume !== null) {
                 $state['language'] = $selectedLanguage;
+                if ($explicitFollowUp && (! in_array($active, ['product', 'store', 'faq'], true) || ($topic !== null && $topic !== $active))) {
+                    return $this->missingPublicFollowUp($topic, $state, $subject);
+                }
                 if (($reply = $this->repeatShoppingQuestion($state, $subject)) !== null) {
                     return $reply;
                 }
@@ -217,8 +228,8 @@ class ChatbotConversation
             } else {
                 $state = $this->rememberInterruptedTopic($message, $state);
             }
-            if ($operation === 'clarify_product' || ($resume !== null && $state['active'] === 'product'
-                && count($state['references']['product'] ?? []) > 1)) {
+            if ($operation === 'clarify_product' || ($active === 'product' && ($explicitFollowUp
+                || ($resume !== null && count($state['references']['product'] ?? []) > 1)))) {
                 $choices = $this->products->clarificationChoices($state['references']['product'] ?? []);
                 if (count($choices) > 1) {
                     $state['language'] = $selectedLanguage;
@@ -227,9 +238,18 @@ class ChatbotConversation
 
                     return $this->fallback($this->fallbackRenderer->productClarification(array_column($choices, 'name')), $state, $subject);
                 }
-                if ($resume !== null) {
+                if ($resume !== null || $explicitFollowUp) {
                     $state['references']['product'] = array_column($choices, 'id');
                 }
+            }
+            if ($explicitFollowUp && $this->rephraseQuestion($state) === null) {
+                return $this->missingPublicFollowUp($active, $state, $subject);
+            }
+            if ($explicitFollowUp && $active === 'store'
+                && ! Branch::query()->published()->where('city', $state['references']['store'][0])->exists()) {
+                unset($state['references']['store']);
+
+                return $this->missingPublicFollowUp('store', $state, $subject);
             }
         }
 
@@ -237,6 +257,11 @@ class ChatbotConversation
         if ($rephrase) {
             if (($reply = $this->repeatShoppingQuestion($state, $subject)) !== null) {
                 return $reply;
+            }
+            if (($state['active'] ?? null) === 'faq') {
+                $state['language'] = $state['language_preference'] ?? $currentLanguage ?? $state['language'] ?? 'en';
+
+                return $this->repeatFaq($state, $subject, $customer);
             }
             $message = $this->rephraseQuestion($state);
             if ($message === null) {
@@ -647,12 +672,18 @@ class ChatbotConversation
                     default => 'order status',
                 };
                 $state['references']['order'] = array_column($context['orders'], 'reference');
-            } elseif ($category === ChatbotQueryCategory::Faq && count($context['knowledge'] ?? []) === 1) {
-                $state['faq_question'] = $context['knowledge'][0]['question_pattern'];
+            } elseif ($category === ChatbotQueryCategory::Faq) {
+                unset($state['faq_question']);
+                if (count($context['knowledge'] ?? []) === 1) {
+                    $state['faq_question'] = $context['knowledge'][0]['question_pattern'];
+                }
             }
         }, $productId, $state['language'], componentReferences: $state['component_references'] ?? []);
 
         if (! $resolved) {
+            if ($result['category'] === ChatbotQueryCategory::Faq) {
+                unset($state['faq_question']);
+            }
             $state['active'] = $result['category']->value;
             unset($state['references'][$state['active']]);
             if ($state['active'] === 'product' && ! $constraintFollowUp) {
@@ -740,6 +771,27 @@ class ChatbotConversation
             'order' => ($state['order_reply_intent'] ?? 'order status').' '.$references[0],
             default => null,
         };
+    }
+
+    /** @param array<string, mixed> $state
+     * @return array{message: string, source: string, context_token: string, presentation?: array<string, mixed>}
+     */
+    private function repeatFaq(array $state, string $subject, ?User $customer): array
+    {
+        $question = $state['faq_question'] ?? '';
+        $context = app(ResolveFaqContext::class)->execute($question, $state['language'], exactOnly: true);
+        if (count($context['knowledge']) === 1) {
+            $reply = $this->fallback($context['knowledge'][0]['response_template'], $state, $subject);
+            $reply['presentation'] = app(ChatbotPresentation::class)->build(
+                [...$reply, 'category' => ChatbotQueryCategory::Faq], $context, $question, $customer, $state['language'],
+            );
+
+            return $reply;
+        }
+
+        unset($state['faq_question']);
+
+        return $this->missingPublicFollowUp('faq', $state, $subject);
     }
 
     /** @param array<string, string> $choices
@@ -941,7 +993,13 @@ class ChatbotConversation
 
     private function publicResumeTopic(string $message): ?string
     {
-        if (! preg_match('/^(?:back to|resume|return to|balik sa|balik ta sa|bumalik sa|balik tayo sa) (?:the |my |na |ang )?(product|produkto|catalog|branch|store|tindahan|faq)(?: question)?[?.!]*$/iu', trim($message), $match)) {
+        $pattern = '/^
+            (?:(?:can\ we|could\ we|let[’\x27]s)\ )?
+            (?: (?:go\ )?back\ to(?:\ where\ we\ left)? | resume | return\ to | pick\ up | continue\ with
+                | balik(?:\ ta|\ tayo|\ kita)?\ sa | bumalik\ sa | padayon(?:\ ta|\ kita)?\ sa | balikan(?:\ natin)? )
+            \ (?:the\ |my\ |na\ |ang\ )?(?:earlier\ )?
+            (product|produkto|catalog|branch|store|tindahan|faq)(?:\ question)?(?:\ na\ lang|\ please|\ palihog)?[?.!]*$/iux';
+        if (! preg_match($pattern, trim($message), $match)) {
             return null;
         }
 
@@ -950,6 +1008,32 @@ class ChatbotConversation
             'branch', 'tindahan' => 'store',
             default => strtolower($match[1]),
         };
+    }
+
+    private function isPublicRepeat(string $message): bool
+    {
+        return preg_match('/^
+            (?: (?:could\ you\ |can\ you\ |please\ )?
+                (?:go\ over\ (?:that|it)\ again|recap\ (?:that|it)(?:\ for\ me)?|(?:say|repeat)\ (?:that|it)\ once\ more)
+                (?:\ please|\ palihog)?
+              | ulitin(?:\ na\ lang)?(?:\ po)? | (?:usab|liwat)\ palihog | palihog\ (?:usab|liwat) )
+            [?.!]*$/iux', trim($message)) === 1;
+    }
+
+    /** @param array<string, mixed> $state
+     * @return array{message: string, source: string, context_token: string, presentation: array<string, mixed>}
+     */
+    private function missingPublicFollowUp(?string $topic, array $state, string $subject): array
+    {
+        $message = match ($topic) {
+            'product' => 'Which product do you mean? Please provide its catalog name.',
+            'store' => 'Which Battlefront branch do you mean? Please provide its city.',
+            default => 'Please tell me which product, branch, order or support question you would like help with.',
+        };
+        $reply = $this->fallback($message, $state, $subject);
+        $reply['presentation'] = ['intro' => $reply['message'], 'clarification' => true, 'actions' => [], 'choices' => [], 'facts' => []];
+
+        return $reply;
     }
 
     /** @param array<string, mixed> $state
