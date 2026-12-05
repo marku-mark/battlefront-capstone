@@ -438,6 +438,17 @@ test('product links follow their full descriptions without duplicating the botto
     assert.equal(url({ kind: 'product', id: -1 }), null);
 });
 
+test('catalog actions open the full catalog when no search query is supplied', () => {
+    const url = runInNewContext(`(${functionSource('actionUrl')})`, {
+        ProductCatalogController: { index: { url: (options) =>
+            options ? `/products?${new URLSearchParams(options.query)}` : '/products',
+        } },
+    });
+
+    assert.equal(url({ kind: 'catalog', query: '' }), '/products');
+    assert.equal(url({ kind: 'catalog', query: 'monitor' }), '/products?q=monitor');
+});
+
 test('structured product cards own product links and prose never becomes inferred English fields', () => {
     const context = {};
     runInNewContext(`${functionSource('messageParagraphs')}; ${functionSource('remainingActions')}; this.paragraphs = messageParagraphs; this.remaining = remainingActions;`, context);

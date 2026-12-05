@@ -53,6 +53,52 @@ test('unsafe actions and malformed presentation arrays are discarded', () => {
     assert.deepEqual(presentation.choices, []);
 });
 
+test('restored searches with no results expose one unfiltered catalog link', () => {
+    const browser = storage();
+    const now = Date.now();
+    const browse = { kind: 'catalog', label: 'Tan-awa ang mga produkto', query: 'monitor' };
+    const branches = { kind: 'branches', label: 'Tan-awa ang mga branch' };
+    browser.setItem('battlefront_chat_transcript', JSON.stringify({
+        version: 2,
+        identity: 'guest',
+        expiresAt: now + 60000,
+        messages: [{
+            role: 'assistant', content: 'Walay monitor nga mohaom.', retain: true,
+            presentation: {
+                intro: 'Walay monitor nga mohaom.',
+                query: 'monitor',
+                actions: [browse, { ...browse, query: 'budget monitor' }, branches],
+            },
+        }],
+    }));
+
+    const presentation = readChatTranscript(browser, 'guest', now).messages[0].presentation;
+
+    assert.equal(presentation.query, '');
+    assert.deepEqual(presentation.actions, [{ ...browse, query: '' }, branches]);
+});
+
+test('multipart catalog links discard failed queries and retain successful section searches', () => {
+    const result = safePresentation({
+        intro: '',
+        query: 'monitor',
+        browse_label: 'Tan-awa ang mga produkto',
+        sections: [
+            { heading: 'Monitors', intro: 'No matching monitors.', query: 'monitor', browse_label: 'Tan-awa ang mga produkto' },
+            { heading: 'Keyboards', intro: 'Matching keyboards.', query: 'keyboard', products: [
+                { id: 7, name: 'Atlas Keyboard', stock: 'In stock' },
+            ] },
+        ],
+    });
+
+    const catalogAction = { kind: 'catalog', label: 'Tan-awa ang mga produkto', query: '' };
+    assert.equal(result.query, '');
+    assert.deepEqual(result.actions, [catalogAction]);
+    assert.equal(result.sections[0].query, '');
+    assert.deepEqual(result.sections[0].actions, [catalogAction]);
+    assert.equal(result.sections[1].query, 'keyboard');
+});
+
 test('only complete server-approved exchanges survive a reload', () => {
     const browser = storage();
     const now = Date.now();

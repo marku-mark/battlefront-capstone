@@ -4,6 +4,7 @@ use App\Models\Category;
 use App\Models\Product;
 use App\Repositories\Catalog\ProductCatalogRepository;
 use App\Services\Chatbot\ChatbotCatalogSelection;
+use App\Services\Chatbot\ChatbotLanguage;
 use App\Services\Chatbot\ChatbotPriceIntent;
 
 test('price requests preserve ranges and distinguish strict bounds', function () {
@@ -13,6 +14,21 @@ test('price requests preserve ranges and distinguish strict bounds', function ()
     expect($resolver->resolve('most expensive GPU between PHP 20,000 and PHP 30k'))
         ->toMatchArray(['sort' => 'desc', 'minimum' => '20000.00', 'maximum' => '30000.00']);
 });
+
+test('spoken price boundaries keep their direction and include the stated amount', function (string $phrase, string $bound, string $opposite) {
+    $language = app(ChatbotLanguage::class);
+    $price = app(ChatbotPriceIntent::class);
+
+    expect($price->resolve($language->canonical("monitor nga {$phrase} PHP 1k")))
+        ->toMatchArray([$bound => '1000.00', $bound.'_inclusive' => true, $opposite => null, 'query' => 'monitor'])
+        ->and($price->resolve($language->canonical("monitor {$phrase} PHP -1k"))['error'])->not->toBeNull();
+})->with([
+    ['indi mag nubo sa', 'minimum', 'maximum'],
+    ['indi maglapaw sa', 'maximum', 'minimum'],
+    ['dili molapas sa', 'maximum', 'minimum'],
+    ['hindi mas mababa sa', 'minimum', 'maximum'],
+    ['no less than', 'minimum', 'maximum'],
+]);
 
 test('regional inclusive budget expressions retain exact Philippine peso limits', function (string $bound) {
     expect((new ChatbotPriceIntent)->resolve("motherboard {$bound} PHP 5,000?"))

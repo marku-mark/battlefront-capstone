@@ -159,12 +159,22 @@ class ChatbotShoppingDecision
         $host = '';
         $budgetMessage = $refinement['budget'] ?? $query;
         $price = app(ChatbotPriceIntent::class)->resolve($budgetMessage);
-        if (in_array('host', $missing, true) && preg_match('/^(?:(?:it is|it\x27s|for|my (?:laptop|printer|motherboard)|model)[: ]+)?([\p{L}\p{N}][\p{L}\p{N} ._-]{1,95})$/iu', $price['query'], $matches)
+        $detail = trim($price['query'], ' ,;');
+        $subject = $scope === null ? null : $query;
+        if ($price['has_minimum'] || $price['has_maximum']) {
+            [$subject, $detail] = $this->budgetSubject($detail, $previous, in_array('product_type', $missing, true));
+            if ($subject === null && $detail !== '' && ! preg_match('/^(?:(?:mostly |mainly )?for |(?:i )?(?:use it|need it) for )/iu', $detail)) {
+                return null;
+            }
+            $scope = $subject === null ? null : app(CatalogSearchIntent::class)->resolveStandalone($subject);
+            $choosingType = $scope !== null && in_array('product_type', $missing, true);
+        }
+        if (in_array('host', $missing, true) && preg_match('/^(?:(?:it is|it\x27s|for|my (?:laptop|printer|motherboard)|model)[: ]+)?([\p{L}\p{N}][\p{L}\p{N} ._-]{1,95})$/iu', $detail, $matches)
             && preg_match('/\d/', $matches[1]) && ! $this->flexibleBudget($query)) {
             $host = trim($matches[1]);
         }
         if ($use === '' && in_array('use_case', $missing, true)
-            && preg_match('/^(?:(?:mostly |mainly )?for |(?:i )?(?:use it|need it) for )([\p{L}][\p{L}\p{N} ,.-]{1,95})$/iu', $price['query'], $matches)) {
+            && preg_match('/^(?:(?:mostly |mainly )?for |(?:i )?(?:use it|need it) for )([\p{L}][\p{L}\p{N} ,.-]{1,95})$/iu', $detail, $matches)) {
             $use = trim($matches[1], ' ,');
         }
         if (! $browse && ! $choosingType && $refinement === null && $use === '' && $host === ''
@@ -178,7 +188,7 @@ class ChatbotShoppingDecision
 
         $family = $previous['category_key'];
         if ($choosingType) {
-            $family = match ($query) {
+            $family = match ($scope['query']) {
                 'laptop', 'laptops' => 'laptop',
                 'desktop', 'desktops' => 'desktop',
                 default => ChatbotProductRanking::FAMILIES[$scope['category']] ?? 'other',
@@ -188,13 +198,32 @@ class ChatbotShoppingDecision
         return [
             'intent' => $browse ? 'discovery' : 'recommendation', 'reference' => 'previous', 'operation' => 'refine',
             'shopping_goal' => $browse ? 'browse' : 'recommend', 'shopping_host' => $host,
-            'category_key' => $family, 'search_query' => $choosingType ? $query : $previous['search_query'],
+            'category_key' => $family, 'search_query' => $choosingType ? $subject : $previous['search_query'],
             'product_mentions' => [], 'attributes' => [], 'position' => 0, 'price_scope' => 'catalog',
             'minimum_php' => $price['minimum'], 'maximum_php' => $price['maximum'],
             'minimum_inclusive' => $price['minimum_inclusive'], 'maximum_inclusive' => $price['maximum_inclusive'],
             'brand' => '', 'capacity' => '', 'use_case' => Str::limit($use, 100, ''), 'excluded_brands' => [],
             'constraint_updates' => $updates,
         ];
+    }
+
+    /** @param array<string, mixed> $previous
+     * @return array{string|null, string}
+     */
+    private function budgetSubject(string $detail, array $previous, bool $choosingType): array
+    {
+        $candidate = preg_replace('/^(?:for\s+(?:the|that|my)\s+|(?:the|same|that)\s+)/iu', '', $detail) ?? $detail;
+        $parts = preg_split('/\s*[,;]?\s+(?=(?:mostly |mainly )?for\s+\S)/iu', $candidate, 2) ?: [$candidate];
+        $subject = trim($parts[0], ' ,;');
+        $catalog = app(CatalogSearchIntent::class);
+        $scope = $catalog->resolveStandalone($subject);
+        $previousScope = $catalog->knownStockScope($previous['search_query'] ?? '');
+        if ($scope === null || (! $choosingType && ($scope['category'] !== ($previousScope['category'] ?? null)
+            || $scope['query'] !== $previousScope['query']))) {
+            return [null, $detail];
+        }
+
+        return [$subject, $parts[1] ?? ''];
     }
 
     private function verifiedHost(string $host): ?Product

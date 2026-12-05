@@ -10,7 +10,7 @@ export function safePresentation(value, nested = false) {
             .filter((section) => section && text(section.heading) && typeof section.intro === 'string')
             .map((section) => ({ ...safePresentation(section, true), heading: section.heading }))
         : [];
-    return {
+    const presentation = {
         ...(sections.length ? { sections } : {}),
         intro: value.intro.slice(0, 12000),
         browse_label: text(value.browse_label) ? value.browse_label : '',
@@ -65,6 +65,22 @@ export function safePresentation(value, nested = false) {
             .filter((fact) => fact && text(fact.label) && text(fact.value))
             .slice(0, 8),
     };
+
+    const hasProductResults = presentation.products.length || presentation.actions.some(
+        (action) => action.kind === 'product' && Number.isInteger(action.id) && action.id > 0,
+    );
+    if (!hasProductResults) {
+        const catalogAction = presentation.actions.find((action) => action.kind === 'catalog');
+        if (catalogAction || presentation.query) {
+            presentation.actions = [
+                { kind: 'catalog', label: catalogAction?.label || presentation.browse_label || 'Browse products', query: '' },
+                ...presentation.actions.filter((action) => action.kind !== 'catalog'),
+            ].slice(0, 8);
+            presentation.query = '';
+        }
+    }
+
+    return presentation;
 }
 
 export function clearChatTranscript(storage) {

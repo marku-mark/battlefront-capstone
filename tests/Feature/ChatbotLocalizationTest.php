@@ -277,9 +277,9 @@ test('regional catalog intent survives natural phrasing and punctuation', functi
 })->with(function () {
     $phrases = [
         'en' => ['recommend GPU' => 'recommend', 'GPU under 15000' => 'under', 'cheaper GPU' => 'cheaper', 'GPU not Intel' => 'not Intel', 'GPU for editing' => 'for'],
-        'ceb' => ['rekomendahi GPU' => 'recommend', 'GPU dili molapas sa 15000' => 'under', 'mas barato GPU' => 'cheaper', 'GPU ayaw ug Intel' => 'not Intel', 'GPU alang sa editing' => 'for'],
-        'tl' => ['irekomenda GPU' => 'recommend', 'GPU hindi lalampas sa 15000' => 'under', 'mas mura GPU' => 'cheaper', 'GPU huwag ng Intel' => 'not Intel', 'GPU para sa editing' => 'for'],
-        'hil' => ['ma suggest GPU' => 'recommend', 'GPU indi maglapaw sa 15000' => 'under', 'mas barato GPU' => 'cheaper', 'GPU indi sang Intel' => 'not Intel', 'GPU para sa editing' => 'for'],
+        'ceb' => ['rekomendahi GPU' => 'recommend', 'GPU dili molapas sa 15000' => 'at most', 'mas barato GPU' => 'cheaper', 'GPU ayaw ug Intel' => 'not Intel', 'GPU alang sa editing' => 'for'],
+        'tl' => ['irekomenda GPU' => 'recommend', 'GPU hindi lalampas sa 15000' => 'at most', 'mas mura GPU' => 'cheaper', 'GPU huwag ng Intel' => 'not Intel', 'GPU para sa editing' => 'for'],
+        'hil' => ['ma suggest GPU' => 'recommend', 'GPU indi maglapaw sa 15000' => 'at most', 'mas barato GPU' => 'cheaper', 'GPU indi sang Intel' => 'not Intel', 'GPU para sa editing' => 'for'],
     ];
     foreach ($phrases as $language => $cases) {
         foreach ($cases as $message => $expected) {

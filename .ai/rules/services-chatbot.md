@@ -83,3 +83,6 @@ Send only fixed public cue IDs, topic labels, language and a reference count buc
 
 ## Resolve material shopping gaps before retrieving candidates
 For recommendation turns, Laravel decides whether a supplied constraint or missing detail changes what can be supported. Clarify before catalog candidate lookup when an input is material; an unresolved section has no cards, shopping actions, or product references. Explicit browsing and exact factual queries can answer directly. Preserve bounded follow-up constraints and use current reviewed evidence for compatibility, including on provider fallback. Only authoritative identity lookups may run before readiness when needed.
+
+## Treat a repeated shopping subject with a price as a follow-up
+When a pending shopping request receives a price update plus the same recognized catalog family and subtype, merge the price without clearing its goal or missing details. Explicit browsing and genuinely new subjects take precedence; keep strict versus inclusive bounds. Repair ambiguous-looking numeric shorthand only under price cues or an explicitly pending budget, with ordinary catalog identifiers preserved. Preserve pending public topics across interruptions using a recognized catalog scope rather than raw history.

@@ -207,6 +207,9 @@ class ChatbotConversation
             if ($resume !== null) {
                 $state = $resume;
                 $state['language'] = $selectedLanguage;
+                if (($reply = $this->repeatShoppingQuestion($state, $subject)) !== null) {
+                    return $reply;
+                }
                 $message = 'Say it again';
             } elseif ($operation === 'repeat_active' && $this->rephraseQuestion($state) !== null) {
                 $state['language'] = $selectedLanguage;
@@ -232,6 +235,9 @@ class ChatbotConversation
 
         $rephrase = preg_match($repeatPattern, $this->language->withoutLanguageRequest($message)) === 1;
         if ($rephrase) {
+            if (($reply = $this->repeatShoppingQuestion($state, $subject)) !== null) {
+                return $reply;
+            }
             $message = $this->rephraseQuestion($state);
             if ($message === null) {
                 return $this->fallback('Please tell me which product, branch, order or support question you would like help with.', $state, $subject);
@@ -259,7 +265,7 @@ class ChatbotConversation
         }
 
         if (config('ai_integration.dialogue_repair')) {
-            $choices = $this->router->execute($message)['choices'];
+            $choices = $this->router->execute($message, resolveShoppingClauses: true)['choices'];
             if (count($choices) >= 2) {
                 return $this->respondToIndependentTopics($choices, $customer, $state, $subject);
             }
@@ -288,7 +294,7 @@ class ChatbotConversation
 
             return $this->respondToCatalog($message, $customer, $state, $subject, $intent, $state['language']);
         }
-        if (! $privateSupport && $shopping === null && ! $modelLedActive && ! $this->categorizer->isBlocked($query)
+        if (! $privateSupport && $shopping === null && ! $modelLedActive && ! $this->language->blocked($query)
             && ($intent = $branchAvailability->shoppingDialogueIntent($query)) !== null
             && (! config('ai_integration.enabled') || app(ChatbotShoppingDecision::class)->evaluate(
                 $this->language->canonical($query), $intent, app(ChatbotPriceIntent::class)->resolve($this->language->canonical($query), $intent),
@@ -885,8 +891,11 @@ class ChatbotConversation
     {
         $active = $state['active'] ?? null;
         $hasProductReferences = $active === 'product' && ($state['references']['product'] ?? []) !== [];
+        $shopping = $state['model_constraints'] ?? [];
+        $pendingScope = $active === 'product' && ! empty($shopping['shopping_pending'])
+            ? app(CatalogSearchIntent::class)->knownStockScope($shopping['search_query'] ?? '') : null;
         if (! in_array($active, ['product', 'store', 'faq'], true)
-            || (! $hasProductReferences && $this->rephraseQuestion($state) === null)) {
+            || (! $hasProductReferences && $pendingScope === null && $this->rephraseQuestion($state) === null)) {
             return $state;
         }
 
@@ -900,10 +909,34 @@ class ChatbotConversation
             'expires_at' => now()->addMinutes(15)->timestamp,
         ];
         unset($snapshot['model_constraints']['search_query']);
+        if ($pendingScope !== null) {
+            $snapshot['model_constraints']['search_query'] = $pendingScope['query'] ?: $pendingScope['label'];
+        }
         $topics[$active] = $snapshot;
         $state['resumable_topics'] = array_slice($topics, -2, preserve_keys: true);
 
         return $state;
+    }
+
+    /** @param array<string, mixed> $state
+     * @return array{message: string, source: string, context_token: string, presentation: array<string, mixed>}|null
+     */
+    private function repeatShoppingQuestion(array $state, string $subject): ?array
+    {
+        $constraints = $state['model_constraints'] ?? [];
+        if (($state['active'] ?? null) !== 'product' || empty($constraints['shopping_pending'])) {
+            return null;
+        }
+        $question = app(ChatbotShoppingDecision::class)->question(
+            $constraints['shopping_pending'], $constraints['category_key'], $constraints['search_query'],
+        );
+        $reply = $this->fallback($question, $state, $subject);
+        $reply['presentation'] = app(ChatbotPresentation::class)->build(
+            [...$reply, 'category' => ChatbotQueryCategory::Product],
+            ['clarification' => $question, 'shopping_outcome' => 'clarify'], '', null, $state['language'] ?? 'en',
+        );
+
+        return $reply;
     }
 
     private function publicResumeTopic(string $message): ?string

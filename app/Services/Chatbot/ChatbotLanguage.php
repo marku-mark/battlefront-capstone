@@ -31,9 +31,12 @@ class ChatbotLanguage
         '\b(?:paano|unsaon) (?:makita|pag tan aw|pagtan-aw|pagtan aw) (?:ang |sa )?detalye (?:ng |sang |sa )?produkto\b' => 'how do i view product details',
         '\b(?:paano|unsaon) (?:ko )?(?:makita|pagtan-aw|pagtan aw) (?:ang |sa )?(?:akong |akon |aking )?order (?:history|status)\b' => 'how can i check my order status',
         '\b(?:irekomenda|rekomendahi|rekomendasyon|isugyot|mag recommend|ma suggest|ano ang best|unsa ang best|ano ang maayo)\b' => 'recommend',
+        '^(?:maka\s+)?(suggest|recommend)(?:\s+ka)?\s+(?:sakon|sa\s+akon|sa\s+akong|sa\s+akin)(?:\s+(?:sa|sang|ng|og|ug))?\s+' => '$1 ',
         '\b(?:(?:ang|yung|katong) )?(?:mas barato|mas mura)\b' => 'cheaper',
         '\b(?:barato|mura|abot kaya)\b' => 'affordable',
-        '\b(?:ubos sa|ilalom sa|mas mababa sa|(?:mas )?manubo sa|indi maglapaw sa|dili molapas sa|hindi lalampas sa)\b' => 'under',
+        '\b(?:indi\s+mag\s*nubo\s+sa|dili\s+(?:mas )?moubos\s+sa|hindi\s+(?:mas )?mababa\s+sa|(?:no|not) (?:less than|below))(?=\s+(?:PHP\s*|\x{20B1}\s*)?-?\d)' => 'at least',
+        '\b(?:indi\s+mag\s*lapaw\s+sa|dili\s+molapas\s+sa|hindi\s+lalampas\s+sa|(?:no|not) (?:more than|above))(?=\s+(?:PHP\s*|\x{20B1}\s*)?-?\d)' => 'at most',
+        '\b(?:ubos sa|ilalom sa|mas mababa sa|(?:mas )?manubo sa)\b' => 'under',
         '\bwala pang(?=\s+(?:PHP\s*|\x{20B1}\s*)?\d)' => 'under',
         '\b(?:pasok|kasya|sulod) sa (?:budget(?: na| nga)? )?((?:PHP\s*|\x{20B1}\s*)?[\d,]+(?:\.\d{1,2})?)\b' => 'budget up to $1',
         '\bbudget (?:nako|natin|namin|naton) (?:ay|nga|na)?\s*((?:PHP\s*|\x{20B1}\s*)?[\d,]+(?:\.\d{1,2})?)\b' => 'budget up to $1',
@@ -185,7 +188,7 @@ class ChatbotLanguage
     public function detect(string $message): ?string
     {
         $patterns = [
-            'hil' => ['may ara', 'ara kamo', 'diin', 'kag', 'sang', 'akon', 'sini', 'subong', 'indi', 'kagina', 'manubo', 'gid', 'paano bala', 'ko madumduman', 'pangitaa ang'],
+            'hil' => ['may ara', 'ara kamo', 'diin', 'kag', 'sang', 'akon', 'sakon', 'sini', 'subong', 'indi', 'kagina', 'manubo', 'gid', 'paano bala', 'ko madumduman', 'pangitaa ang'],
             'ceb' => ['naa', 'naay', 'aduna', 'moy', 'asa', 'unsa', 'unsaon', 'akong', 'nako', 'inyong', 'karon', 'dili', 'ganiha', 'rekomendahi', 'namo', 'gyud', 'hangtod', 'pila diay', 'pwede nimo', 'kahinumdom', 'pangita ug'],
             'tl' => ['magkano', 'paano', 'nasaan', 'meron', 'merong', 'mayroon', 'mayroong', 'ba kayo', 'aking', 'kayong', 'niyan', 'po', 'hindi', 'irekomenda', 'mura', 'hanggang', 'bukod sa', 'huwag', 'mas mababa', 'stock pa ba ng', 'tingnan natin', 'maghanap ng', 'bumalik sa', 'balik tayo sa'],
             'en' => ['how', 'where', 'what', 'which', 'do you', 'have you', 'got any', 'can i', 'recommend', 'suggest', 'compare', 'show me', 'help me', 'something cheaper', 'any other brand'],

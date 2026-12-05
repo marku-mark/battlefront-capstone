@@ -129,9 +129,11 @@ class ChatbotPresentation
             $kind = null;
         }
         if ($kind !== null) {
-            $catalogQuery = $context['search_query'] ?? $context['products'][0]['category'] ?? preg_replace('/\b(?:what|is|the|price|prices|cost|stock|availability|available|of|do|you|have|please|show|me)\b/iu', ' ', app(ChatbotLanguage::class)->canonical($question));
+            $catalogQuery = ($kind === 'catalog' && $result['category']->value === 'product' && $productRows !== [])
+                ? ($context['search_query'] ?? $productRows[0]['category'] ?? preg_replace('/\b(?:what|is|the|price|prices|cost|stock|availability|available|of|do|you|have|please|show|me)\b/iu', ' ', app(ChatbotLanguage::class)->canonical($question)))
+                : '';
             $presentation['actions'][] = ['kind' => $kind, 'label' => $this->label($kind, $language),
-                'query' => $kind === 'catalog' && $result['category']->value === 'product' ? mb_substr(trim($catalogQuery ?? '', " \t\n\r\0\x0B?.!"), 0, 200) : ''];
+                'query' => mb_substr(trim($catalogQuery ?? '', " \t\n\r\0\x0B?.!"), 0, 200)];
         }
         if ($result['category']->value === 'product' && count($context['products'] ?? []) > 1
             && str_contains($result['message'], 'Which product')) {
@@ -187,12 +189,12 @@ class ChatbotPresentation
         $lines = [];
         $inProduct = false;
         foreach (preg_split('/\R/u', $text) ?: [] as $line) {
-            $plain = trim(str_replace('**', '', $line));
+            $plain = trim(str_replace(['**', "\x60"], '', $line));
             if ($plain !== '' && in_array($plain, $notices, true)) {
                 continue;
             }
             if (preg_match('/^(?:[-*•]|\d+[.)])?\s*(?:Product name|Pangalan ng produkto|Ngalan sa produkto|Ngalan sang produkto)\s*:\s*(.+)$/iu', $plain, $match) === 1
-                && in_array(Str::lower(Str::squish($match[1])), $names, true)) {
+                && $this->isCardName($match[1], $names)) {
                 $inProduct = true;
 
                 continue;
@@ -212,19 +214,9 @@ class ChatbotPresentation
 
         $paragraphs = array_map(function (string $paragraph) use ($names, $language): string {
             $paragraph = $this->condenseAvailabilityList($paragraph, $names, $language);
-            if ($this->isProductFactListing($paragraph, $names) || $this->isProductNameList($paragraph, $names)) {
-                return '';
-            }
-            $first = null;
-            foreach ($names as $name) {
-                if (preg_match($this->productNamePattern($name), $paragraph, $match, PREG_OFFSET_CAPTURE) === 1) {
-                    $first = $first === null ? $match[0][1] : min($first, $match[0][1]);
-                }
-            }
-            if ($first !== null && $this->isProductFactListing(substr($paragraph, $first), $names)) {
-                $opening = trim(substr($paragraph, 0, $first));
-
-                return preg_replace('/(?:^|(?<=[.!?])\s+)(?:Mao kini ang|Mao ni ang|These are|They are)\s*$/iu', '', $opening) ?? $opening;
+            $opening = $this->withoutFactListing($paragraph, $names);
+            if ($opening !== $paragraph) {
+                return $opening;
             }
 
             $lines = preg_split('/\R/u', $paragraph) ?: [];
@@ -242,13 +234,45 @@ class ChatbotPresentation
                     return ! $this->isProductNameList($list, $names) && ! $this->isProductFactListing($list, $names);
                 });
 
-                return implode(' ', array_map(fn (string $sentence): string => $this->withoutLeadingCardPrice($sentence, $names), $sentences));
+                $sentences = array_map(function (string $sentence) use ($names): string {
+                    $opening = $this->withoutFactListing($sentence, $names);
+                    if ($opening !== $sentence && str_ends_with($opening, ':')) {
+                        $opening = substr($opening, 0, -1).'.';
+                    }
+
+                    return $this->withoutLeadingCardPrice($opening, $names);
+                }, $sentences);
+
+                return implode(' ', array_filter($sentences, fn (string $sentence): bool => $sentence !== ''));
             }, $lines);
 
             return implode("\n", array_filter($cleaned, fn (string $line): bool => trim($line) !== ''));
         }, $paragraphs);
 
         return trim(implode("\n\n", array_filter($paragraphs, fn (string $paragraph): bool => $paragraph !== '')));
+    }
+
+    /** @param list<string> $names */
+    private function withoutFactListing(string $text, array $names): string
+    {
+        if ($this->isProductFactListing($text, $names) || $this->isProductNameList($text, $names)) {
+            return '';
+        }
+
+        $first = null;
+        foreach ($names as $name) {
+            if (preg_match($this->productNamePattern($name), $text, $match, PREG_OFFSET_CAPTURE) === 1) {
+                $first = $first === null ? $match[0][1] : min($first, $match[0][1]);
+            }
+        }
+        if ($first === null || ! $this->isProductFactListing(substr($text, $first), $names)) {
+            return $text;
+        }
+
+        $opening = trim(substr($text, 0, $first));
+        $opening = preg_replace('/(?:^|(?<=[.!?])\s+)(?:Mao kini ang|Mao ni ang|These are|They are)\s*$/iu', '', $opening) ?? $opening;
+
+        return preg_replace('/(?<=:)\s*(?:the|ang)$/iu', '', $opening) ?? $opening;
     }
 
     /** @param list<string> $names */
@@ -436,9 +460,23 @@ class ChatbotPresentation
 
     private function productNameExpression(string $name): string
     {
-        $name = preg_replace('/["\'“”‘’]+$/u', '', $name) ?? $name;
+        $name = preg_replace('/["\'“”‘’]+$/u', '', str_replace('\\ ', ' ', $name)) ?? $name;
 
-        return implode('\s+', array_map(fn (string $word): string => preg_quote($word, '/'), explode(' ', $name))).'["\'“”‘’]?';
+        $space = '(?:'.preg_quote('\\', '/').')?\s+';
+
+        return implode($space, array_map(fn (string $word): string => preg_quote($word, '/'), explode(' ', $name))).'["\'“”‘’]*';
+    }
+
+    /** @param list<string> $names */
+    private function isCardName(string $text, array $names): bool
+    {
+        foreach ($names as $name) {
+            if ($name !== '' && preg_match('/^'.$this->productNameExpression($name).'$/iu', trim($text)) === 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function productNamePattern(string $name): string
@@ -457,7 +495,7 @@ class ChatbotPresentation
                 $matched = true;
             }
         }
-        if (! $matched || preg_match('/(?:PHP|₱|\b(?:stock|available|presyo)\b)/iu', $text) !== 1) {
+        if (! $matched || preg_match('/(?:PHP|₱|\b(?:stock|available|availability|presyo|quantity)\b|\b\d+\h+(?:units?|(?:ka\h+)?(?:buok|bilog)|piraso(?:ng)?)\b)/iu', $text) !== 1) {
             return false;
         }
         $words = preg_split('/[^\p{L}]+/u', mb_strtolower($text), flags: PREG_SPLIT_NO_EMPTY) ?: [];
@@ -465,11 +503,11 @@ class ChatbotPresentation
             return true;
         }
         $factWords = ['php', 'is', 'are', 'the', 'and', 'at', 'in', 'stock', 'out', 'of', 'low', 'sagay', 'city',
-            'price', 'priced', 'cost', 'costs', 'listed', 'selling', 'current', 'currently', 'discount', 'with', 'has', 'have', 'units', 'unit',
+            'price', 'priced', 'cost', 'costs', 'listed', 'selling', 'current', 'currently', 'discount', 'with', 'has', 'have', 'units', 'unit', 'there',
             'available', 'availability', 'quantity', 'only', 'remaining', 'left', 'ang', 'sa', 'sang', 'ng', 'ay', 'kay',
             'amo', 'presyo', 'kantidad', 'nagkantidad', 'may', 'ara', 'yara', 'mayroong', 'meron', 'naa', 'aduna', 'adunay', 'ka', 'piraso',
             'nga', 'tag', 'ug', 'og', 'kag', 'at', 'na', 'lang', 'nabilin', 'kadaghanon', 'kadamuon', 'bilang',
-            'yes', 'no', 'oo', 'huo', 'wala', 'walang'];
+            'yes', 'no', 'oo', 'huo', 'wala', 'walang', 'naay', 'buok', 'bilog', 'pirasong', 'pa'];
 
         return $words !== [] && array_diff($words, $factWords) === [];
     }

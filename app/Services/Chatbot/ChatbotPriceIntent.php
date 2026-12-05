@@ -12,7 +12,7 @@ class ChatbotPriceIntent
      *     cheaper: bool, scope: string, error: string|null, query: string} */
     public function resolve(string $message, array $model = []): array
     {
-        $message = trim(preg_replace('/\s+/u', ' ', $message));
+        $message = $this->normalizeAmountTypos(trim(preg_replace('/\s+/u', ' ', $message)));
         $query = mb_strtolower($message);
         $descending = 'most expensive|highest price|price high to low|pinakamahal';
         $ascending = 'cheapest|lowest price|least expensive|price low to high|pinakamura|pinakabarato|pinakabaratu';
@@ -25,7 +25,7 @@ class ChatbotPriceIntent
         if (preg_match('/(?:\b(?:USD|EUR|GBP|dollars?|euros?)\b|[\x{24}\x{20AC}\x{A3}])/iu', $message)) {
             $error = 'Battlefront prices are in PHP. Please provide your budget in Philippine pesos.';
         }
-        if (preg_match('/(?:\b(?:under|below|above|over|between|budget|hanggang|hangtod|hasta)\s+(?:PHP\s*|\x{20B1}\s*)?)-\d/iu', $message)) {
+        if (preg_match('/(?:\b(?:under|below|less than|up to|at most|above|over|at least|between|budget(?: is| of)?|hanggang|hangtod|hasta)\s+(?:PHP\s*|\x{20B1}\s*)?)-\d/iu', $message)) {
             $error = 'Please provide a non-negative price range in PHP.';
         }
         $query = preg_replace('/\b(?:'.$descending.'|'.$ascending.')\b/u', ' ', $query);
@@ -43,7 +43,7 @@ class ChatbotPriceIntent
             $minimumInclusive = $maximumInclusive = $hasMinimum = $hasMaximum = true;
             $query = str_replace($match[0], '', $query);
         }
-        foreach (['minimum' => 'above|over|at least', 'maximum' => 'under|below|less than|up to|at most|budget(?: of)?|hanggang|hangtod|hasta'] as $bound => $words) {
+        foreach (['minimum' => 'above|over|at least', 'maximum' => 'under|below|less than|up to|at most|budget(?: is| of)?|hanggang|hangtod|hasta'] as $bound => $words) {
             if (preg_match('/\b(?:(?:na|nga)\s+)?('.$words.')\s+'.$amount.'/iu', $query, $match)) {
                 if ($bound === 'minimum') {
                     $minimum = $this->money($match[2]);
@@ -51,7 +51,7 @@ class ChatbotPriceIntent
                     $hasMinimum = true;
                 } else {
                     $maximum = $this->money($match[2]);
-                    $maximumInclusive = in_array($match[1], ['up to', 'at most', 'budget', 'budget of', 'hanggang', 'hangtod', 'hasta'], true);
+                    $maximumInclusive = in_array($match[1], ['up to', 'at most', 'budget', 'budget is', 'budget of', 'hanggang', 'hangtod', 'hasta'], true);
                     $hasMaximum = true;
                 }
                 $query = str_replace($match[0], '', $query);
@@ -70,6 +70,20 @@ class ChatbotPriceIntent
             'cheaper' => preg_match('/\b(?:cheaper|more affordable|mas mura|mas barato|mas baratu)\b/iu', $message) === 1,
             'scope' => $scope, 'error' => $error,
             'query' => trim(preg_replace('/\s+/u', ' ', $query))];
+    }
+
+    public function normalizeAmountTypos(string $message, bool $allowBare = false): string
+    {
+        $amount = '(\d+)o(\d*k)';
+        if ($allowBare && preg_match('/^'.$amount.'$/iu', $message) === 1) {
+            return preg_replace('/^'.$amount.'$/iu', '${1}0$2', $message) ?? $message;
+        }
+
+        return preg_replace(
+            '/((?:\b(?:under|below|less than|up to|at most|above|over|at least|budget(?: is| of)?|hanggang|hangtod|hasta)\s+(?:(?:PHP|\x{20B1})\s*)?|(?:\bPHP|\x{20B1})\s*))'.$amount.'(?![\p{L}\p{N},]|\.(?=\S)|[-_\/])/iu',
+            '${1}${2}0$3',
+            $message,
+        ) ?? $message;
     }
 
     /** @return numeric-string */

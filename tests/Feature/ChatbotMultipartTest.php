@@ -309,7 +309,7 @@ test('reviewed multipart fields are not duplicated beside authoritative product 
     config(['ai_integration.gemini.max_calls' => 3]);
     $ram = Product::factory()->available()->for(Category::factory()->state(['name' => 'RAM']))->create(['name' => 'Atlas RAM', 'price' => 3000, 'discount_price' => null]);
     $part = multipartIntent(['category_key' => 'memory', 'search_query' => 'RAM', 'product_mentions' => [], 'intent' => 'discovery']);
-    $answer = ($hasOpening ? "Here are the matching RAM options.\n\n" : '')
+    $answer = ($hasOpening ? "Here are the matching RAM options: the Atlas RAM is in stock at Sagay.\n\n" : '')
         ."Product name: Atlas RAM\nPrice: PHP 3,000.00\nAvailability: In stock at Sagay\nLink: View Product";
     ChatbotMultipartAnswerAgent::fake([['answers' => [
         ['part_id' => 'a', 'answer' => $answer, 'evidence_ids' => ['a:product:'.$ram->id]],
@@ -321,7 +321,7 @@ test('reviewed multipart fields are not duplicated beside authoritative product 
 
     expect($reply['source'])->toBe('gemini');
     expect(substr_count($reply['message'], 'Product name: Atlas RAM'))->toBe(1);
-    expect($reply['presentation']['sections'][0]['intro'])->not->toBe('')->not->toContain('Product name:', 'Link:');
+    expect($reply['presentation']['sections'][0]['intro'])->not->toBe('')->not->toContain('Atlas RAM', 'Product name:', 'Link:');
     expect($reply['presentation']['sections'][0]['products'][0]['id'])->toBe($ram->id);
     ChatbotValidationAgent::assertPromptedTimes(1);
     Http::assertNothingSent();

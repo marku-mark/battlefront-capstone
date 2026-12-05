@@ -36,14 +36,16 @@ class ChatbotReplyWording
 
     public function withoutGreeting(string $question): string
     {
-        return preg_replace('/^\s*'.self::GREETING.'\s*[,!.]\s+(?=\S)/iu', '', $question) ?? $question;
+        $request = 'please|can|could|would|will|do|does|is|are|what|which|where|when|how|i|my|show|find|suggest|recommend|mayroon|meron|may|naa|aduna|unsa|asa|diin|pila|magkano|ano';
+
+        return preg_replace('/^\s*'.self::GREETING.'(?:\s*[,!.]\s+(?=\S)|\s+(?=(?:'.$request.')\b))/iu', '', $question) ?? $question;
     }
 
     /** @return array{query: string, category: string, use_case: string, host: string}|null */
     public function shoppingRequest(string $question): ?array
     {
         $query = app(ChatbotLanguage::class)->canonical($this->withoutGreeting($question));
-        if (! preg_match('/^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:find me|help me (?:find|pick|choose)|i(?: am|\x27m|\x{2019}m) looking for|i need|i want|recommend|suggest|naghahanap (?:po )?ako ng|nangita ko (?:og|ug)|nagapangita ako sang)\s+(?:(?:a|an|some|me)\s+)?(.+)$/iu', $query, $match)) {
+        if (! preg_match('/^(?:please\s+)?(?:(?:can|could|would)(?: you)?\s+|what would you\s+)?(?:find me|help me (?:find|pick|choose|decide on)|i(?: am|\x27m|\x{2019}m) looking for|i need|i want|recommend|suggest|any (?:suggestions|recommendations) for|naghahanap (?:po )?ako ng|nangita ko (?:og|ug)|nagapangita ako sang)\s+(?:(?:a|an|some|me)\s+)?(.+)$/iu', $query, $match)) {
             return null;
         }
         $query = app(ChatbotPriceIntent::class)->resolve($match[1])['query'];
@@ -85,30 +87,43 @@ class ChatbotReplyWording
             return null;
         }
         $question = trim(Str::lower(app(ChatbotLanguage::class)->canonical($question)), " \t.!?,");
+        $priceIntent = app(ChatbotPriceIntent::class);
+        $question = $priceIntent->normalizeAmountTypos($question, allowBare: in_array('budget', $constraints['shopping_pending'] ?? [], true));
         if ($question === 'any price' || $question === 'any brand') {
             $updates = $question === 'any price' ? ['budget' => 'clear'] : ['brand' => 'clear', 'excluded_brands' => 'clear'];
 
             return ['budget' => '', 'use_case' => '', 'updates' => $updates];
         }
-        $question = preg_replace('/^(?:actually|make it|my budget is|budget is)\s*,?\s+/u', '', $question) ?? $question;
+        $question = preg_replace('/^(?:actually|make it)\s*,?\s+/u', '', $question) ?? $question;
+        $updates = [];
+        $budgetPrefix = '/^(?:(?:my|the|ang)\s+)?budget(?:\s+(?:is|of|ay)|\s*:)(?=\s*\S)\s*/u';
+        if (preg_match($budgetPrefix, $question)) {
+            $question = preg_replace($budgetPrefix, '', $question) ?? $question;
+            $updates['budget'] = 'set';
+        }
         $use = '';
-        if (in_array($constraints['category_key'] ?? '', ['laptop', 'desktop', 'computer'], true)) {
-            $question = preg_replace_callback('/(?:^|\s*[,;]\s*|\s+(?:and\s+)?)(?:(?:mostly|mainly)\s+)?(?:for\s+)?('.self::USE_CASE.')$/iu', function (array $match) use (&$use): string {
+        $category = $constraints['category_key'] ?? '';
+        if (in_array('use_case', $constraints['shopping_pending'] ?? [], true) || in_array($category, ['laptop', 'desktop', 'computer'], true)) {
+            $question = preg_replace_callback('/(?:^|\s*[,;]\s*|\s+(?:and\s+)?)(?:(?:mostly|mainly)\s+)?(?:for\s+|pang[ -]?)?('.self::USE_CASE.')$/iu', function (array $match) use (&$use): string {
                 $use = mb_strtolower($match[1]);
 
                 return '';
             }, $question) ?? $question;
         }
+        if ($category === 'monitor' && preg_match('/^(?:for my|sa (?:akon|akong|aking))\s+(?:pc|desktop|computer)$/iu', $question)) {
+            $question = '';
+            $use = 'desktop use';
+        }
         $question = trim($question, ' ,;');
         if (preg_match('/^(?:php\s*|\x{20b1}\s*)?(?:\d{1,3}(?:,\d{3})+|\d{3,}|\d+\s*k)(?:\.\d{1,2})?$/iu', $question)) {
             $question = 'up to '.$question;
         }
-        $price = app(ChatbotPriceIntent::class)->resolve($question);
+        $price = $priceIntent->resolve($question);
         if ($question !== '' && ($price['query'] !== '' || (! $price['has_maximum'] && ! $price['has_minimum']))) {
             return null;
         }
 
-        return $question === '' && $use === '' ? null : ['budget' => $question, 'use_case' => $use, 'updates' => []];
+        return $question === '' && $use === '' ? null : ['budget' => $question, 'use_case' => $use, 'updates' => $updates];
     }
 
     public function suitabilityNotice(string $language): string

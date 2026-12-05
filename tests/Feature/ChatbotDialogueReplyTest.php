@@ -64,6 +64,28 @@ test('a reviewed catalog list adds no card facts to the opening and preserves me
     expect($result['intro'])->toContain('Check whether the keyboard layout suits you.')->not->toContain('We carry', 'LAPTOP X1.2');
 });
 
+test('multilingual stock lists appear only on the cards and keep adjacent advice', function (string $language, string $opening, string $listing, string $advice) {
+    $products = [
+        ['id' => 1, 'name' => 'ACER MONITOR 22INCH'],
+        ['id' => 2, 'name' => 'MONITOR DELL 24\\ SE2425HM"'],
+    ];
+    $formatter = app(ChatbotPresentation::class);
+    $presentation = $formatter->build([
+        'category' => ChatbotQueryCategory::Product, 'source' => 'gemini',
+        'message' => "{$opening}: {$listing}. {$advice}\n\nProduct name: MONITOR DELL 24 SE2425HM\nPrice: PHP 6,200.00\nLink: View Product",
+    ], ['products' => $products, 'search_query' => 'monitor'], 'Show monitors', null, $language);
+    $presentation = $formatter->finalize($presentation, $language);
+
+    expect($presentation['intro'])->toBe("{$opening}. {$advice}");
+    expect(array_column($presentation['products'], 'name'))->toBe(array_column($products, 'name'));
+    expect(collect($presentation['actions'])->firstWhere('kind', 'catalog')['query'])->toBe('monitor');
+})->with([
+    ['ceb', 'Ania ang mga available na monitor sa Sagay', 'ang ACER MONITOR 22INCH nga low stock naay 1 ka buok, ug ang MONITOR DELL 24 SE2425HM nga low stock naay 1 ka buok', 'Susiha ang port sa imong computer.'],
+    ['hil', 'Ari ang mga monitor sa Sagay', 'ang ACER MONITOR 22INCH may ara 2 ka bilog, kag ang MONITOR DELL 24 SE2425HM may ara 1 ka bilog', 'Usisaa ang port sang imo computer.'],
+    ['tl', 'Narito ang mga monitor sa Sagay', 'ang ACER MONITOR 22INCH ay may 2 pirasong stock, at ang MONITOR DELL 24 SE2425HM ay may 1 pirasong stock', 'Tingnan ang port ng computer mo.'],
+    ['en', 'Here are the monitors at Sagay', 'the ACER MONITOR 22INCH has 2 in stock and the MONITOR DELL 24 SE2425HM has only 1 left in stock', 'Check your computer’s video port.'],
+]);
+
 test('a novel catalog question can receive fresh reviewed wording or a factual fallback', function (string $verdict) {
     config(['ai_integration.enabled' => true, 'ai_integration.full_catalog_pipeline' => false,
         'ai_integration.model_led' => false, 'ai_integration.gemini.max_calls' => 2,

@@ -366,6 +366,15 @@ class ChatbotGroundedResponse
 
         $trace->draftReason = null;
 
+        if (isset($evidence['selection:no_match_message'])) {
+            $priceChoice = app(ChatbotLocalizedResponse::class)->text('Any price', $intent['language'] ?? 'en');
+            $answer = preg_replace_callback(
+                '/(["\x{27}\x{2018}\x{201C}`])any\h+price(["\x{27}\x{2019}\x{201D}`])/iu',
+                fn (array $match): string => $match[1].$priceChoice.$match[2],
+                $answer,
+            ) ?? $answer;
+        }
+
         return $this->spaceProductEntries($answer, $productFacts);
     }
 

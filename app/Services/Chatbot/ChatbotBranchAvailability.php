@@ -143,9 +143,12 @@ class ChatbotBranchAvailability
                 'reference' => 'previous'];
         }
         $price = app(ChatbotPriceIntent::class)->resolve($query);
-        $recommendation = preg_match('/^(?:(?:can|could) you )?(?:recommend|suggest)(?: (?:me|a|an|some))* (.+)$/iu', $price['query'], $request);
+        $recommendation = preg_match('/^(?:(?:can|could|would)(?: you)? )?(?:recommend|suggest)(?: (?:me|a|an|some))* (.+)$/iu', $price['query'], $request);
         $stock = preg_match('/^(?:do you (?:have|sell|carry)|available|show(?: me)?(?: a| an| some)?|maghanap ng|pangita and|pangitaa ang) (.+)$/iu', trim($language->withoutStockTiming($price['query'])), $stockRequest);
         $requested = trim($recommendation ? $request[1] : ($stock ? $stockRequest[1] : ''), ' .?!');
+        if ($recommendation) {
+            $requested = preg_replace('/\s+for me$/iu', '', $requested) ?? $requested;
+        }
         $bareRequest = preg_replace('/^(?:ang|the)\s+/iu', '', $price['query']);
         $computerMemory = in_array($stock || $recommendation ? $requested : $bareRequest, ['computer ram', 'computer memory'], true);
         if ($computerMemory && $requested === '') {
@@ -203,7 +206,9 @@ class ChatbotBranchAvailability
 
         if ($requested !== '' && ($scope = $catalog->resolveStandalone($requested)) !== null) {
             return [...$this->localIntent($message, $state), 'intent' => $recommendation ? 'recommendation' : 'discovery', 'search_query' => $requested,
-                'category_key' => ChatbotProductRanking::FAMILIES[$scope['category']] ?? 'other', 'reference' => 'new',
+                'category_key' => in_array($scope['query'], ['laptop', 'desktop'], true)
+                    ? $scope['query'] : (ChatbotProductRanking::FAMILIES[$scope['category']] ?? 'other'),
+                'reference' => 'new',
                 'product_mentions' => []];
         }
 

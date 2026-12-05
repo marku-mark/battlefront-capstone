@@ -101,9 +101,14 @@ class ModelLedChatbot
                 unset($state['pending_clarification']);
                 $intent = $this->ai->understand($message, $public, requiresReviewedDraft: (int) config('ai_integration.gemini.max_calls', 3) >= 3);
             }
-            if (($intent['shopping_goal'] ?? null) === 'recommend' && ($intent['clarification'] ?? null) === 'missing_details'
+            if (($intent['clarification'] ?? null) === 'missing_details'
                 && in_array($intent['intent'], ['discovery', 'recommendation'], true)) {
-                $intent = [...$intent, 'outcome' => 'supported', 'clarification' => 'none'];
+                if (($intent['shopping_goal'] ?? null) === 'recommend') {
+                    $intent = [...$intent, 'outcome' => 'supported', 'clarification' => 'none'];
+                } elseif ($intent['outcome'] === 'clarify' && $intent['search_query'] === ''
+                    && ($identified = app(ChatbotBranchAvailability::class)->shoppingDialogueIntent($message)) !== null) {
+                    $intent = [...$intent, ...$identified, 'shopping_goal' => 'recommend'];
+                }
             }
             if (($intent['clarification'] ?? null) === 'cpu_meaning'
                 && (app(CatalogSearchIntent::class)->resolve(trim($this->language->canonical($message), ' ?.!'))['category'] ?? null) === 'Processor') {

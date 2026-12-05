@@ -6,6 +6,7 @@ use App\Actions\Chatbot\Context\ResolveProductContext;
 use App\Enums\ChatbotQueryCategory;
 use App\Services\Chatbot\ChatbotBranchAvailability;
 use App\Services\Chatbot\ChatbotLanguage;
+use App\Services\Chatbot\ChatbotReplyWording;
 
 class RouteChatbotQuery
 {
@@ -18,12 +19,13 @@ class RouteChatbotQuery
     ) {}
 
     /** @return array{category: ChatbotQueryCategory, choices: array<string, string>} */
-    public function execute(string $message, bool $resolveCatalogTerms = false): array
+    public function execute(string $message, bool $resolveCatalogTerms = false, bool $resolveShoppingClauses = false): array
     {
         $classification = $this->boundary->execute($message);
         $category = $classification['category'];
 
-        if ($this->categorizer->isBlocked($message) || $this->boundary->containsSensitiveInput($message)) {
+        $blocked = $this->categorizer->isBlocked($message);
+        if (($blocked && ! $resolveShoppingClauses) || $this->boundary->containsSensitiveInput($message)) {
             return ['category' => $category, 'choices' => []];
         }
 
@@ -34,9 +36,16 @@ class RouteChatbotQuery
         $choices = [];
         $splitRules = count(array_filter(array_keys($classification['choices']), fn (string $key): bool => str_starts_with($key, 'faq:'))) > 1;
         $clauses = $this->language->clauses($message);
+        $hasShoppingClause = false;
 
         foreach ($clauses as $clause) {
-            $clauseCategory = $this->categoryWithKnowledge($clause, $resolveCatalogTerms);
+            $shopping = $resolveShoppingClauses && ! $this->language->blocked($clause)
+                && app(ChatbotReplyWording::class)->shoppingRequest($clause) !== null;
+            if ($blocked && ! $shopping && $this->categorizer->isBlocked($clause)) {
+                return ['category' => $category, 'choices' => []];
+            }
+            $hasShoppingClause = $hasShoppingClause || $shopping;
+            $clauseCategory = $shopping ? ChatbotQueryCategory::Product : $this->categoryWithKnowledge($clause, $resolveCatalogTerms);
 
             if ($clauseCategory !== ChatbotQueryCategory::Unsupported) {
                 $ruleTopic = $this->boundary->execute($clause)['rule_topic'];
@@ -47,11 +56,11 @@ class RouteChatbotQuery
             }
         }
 
-        if (count($choices) > 1) {
+        if (count($choices) > 1 && (! $blocked || $hasShoppingClause)) {
             return ['category' => $category, 'choices' => $choices];
         }
 
-        return ['category' => $this->categoryWithKnowledge($message, $resolveCatalogTerms), 'choices' => []];
+        return ['category' => $blocked ? $category : $this->categoryWithKnowledge($message, $resolveCatalogTerms), 'choices' => []];
     }
 
     private function categoryWithKnowledge(string $message, bool $resolveCatalogTerms): ChatbotQueryCategory

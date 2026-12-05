@@ -300,11 +300,9 @@ function actionUrl(action) {
                 ? ProductCatalogController.show.url(action.id)
                 : null;
         case 'catalog':
-            return ProductCatalogController.index.url({
-                query: {
-                    q: typeof action.query === 'string' ? action.query : '',
-                },
-            });
+            return typeof action.query === 'string' && action.query.trim()
+                ? ProductCatalogController.index.url({ query: { q: action.query } })
+                : ProductCatalogController.index.url();
         case 'branches':
             return BranchController.index.url();
         case 'orders':

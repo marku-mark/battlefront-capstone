@@ -11,6 +11,42 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Laravel\Ai\Exceptions\AiException;
 
+test('a generated budget recovery suggestion uses its localized price choice', function (string $preference, string $language, string $draft, string $label) {
+    config(['ai_integration.enabled' => true, 'ai_integration.model_led' => true, 'ai_integration.full_catalog_pipeline' => true,
+        'ai_integration.localization_enabled' => true, 'ai_integration.gemini.max_calls' => 3,
+        'ai_integration.gemini.tokens_per_minute' => 60000, 'scout.driver' => 'null']);
+    $monitor = Product::factory()->available()->for(Category::factory()->state(['name' => 'Monitor']))
+        ->create(['name' => 'Atlas Monitor', 'price' => 2200, 'discount_price' => null]);
+    ChatbotUnderstandingAgent::fake([[
+        'outcome' => 'supported', 'intent' => 'recommendation', 'language' => $language, 'category_key' => 'monitor',
+        'search_query' => 'monitor', 'product_mentions' => [], 'attributes' => [], 'maximum_php' => 2000,
+        'maximum_inclusive' => false, 'excluded_brands' => [], 'brand' => '', 'capacity' => '', 'use_case' => '',
+        'reference' => 'new', 'position' => 0, 'clarification' => 'none',
+    ]])->preventStrayPrompts();
+    ChatbotEvidenceAgent::fake([[
+        'answer' => $draft, 'evidence_ids' => ['selection:no_match_message'],
+    ]])->preventStrayPrompts();
+    ChatbotValidationAgent::fake([['verdict' => 'approve']])->preventStrayPrompts();
+
+    $response = $this->postJson('/api/v1/chatbot', ['message' => "Suggest a monitor under PHP 2000. Reply in {$preference}."])
+        ->assertOk()->assertJsonPath('data.language', $language)->assertJsonPath('data.source', 'gemini')
+        ->assertJsonCount(0, 'data.presentation.products')
+        ->assertJsonPath('data.presentation.choices.0.label', $label)
+        ->assertJsonPath('data.presentation.choices.0.question', $label);
+    expect($response->json('data.message'))->toContain($label);
+    expect($response->json('data.presentation.intro'))->toContain($label);
+    expect(collect($response->json('data.presentation.actions'))->firstWhere('kind', 'catalog')['query'])->toBe('');
+    ChatbotValidationAgent::assertPrompted(fn ($prompt): bool => str_contains($prompt->prompt, $label));
+
+    $this->postJson('/api/v1/chatbot', ['message' => $label, 'context_token' => $response->json('data.context_token')])
+        ->assertOk()->assertJsonPath('data.presentation.products.0.id', $monitor->id);
+})->with([
+    ['English', 'en', 'No monitors match. Try “Any price”.', 'Any price'],
+    ['Cebuano', 'ceb', 'Walay monitor nga mohaom. Sulayi ang "any price".', 'Bisan unsang presyo'],
+    ['Tagalog', 'tl', 'Walang monitor na pasok. Subukan ang “any price”.', 'Kahit anong presyo'],
+    ['Hiligaynon', 'hil', "Wala sing monitor nga nagaigo. Tilawi ang 'Any Price'.", 'Bisan ano nga presyo'],
+]);
+
 test('model led multilingual interpretation preserves exclusions budget facts and reply language', function (string $question, string $language, string $answer) {
     config(['ai_integration.full_catalog_pipeline' => true]);
     config(['ai_integration.enabled' => true, 'ai_integration.model_led' => true, 'ai_integration.localization_enabled' => true,
