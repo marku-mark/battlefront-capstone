@@ -4,7 +4,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { compileScript, parse } from '@vue/compiler-sfc';
 import { quickQuestions } from './quickQuestions.js';
-import { safePresentation } from './chatContextStorage.js';
+import { readChatTranscript, safePresentation, writeChatTranscript } from './chatContextStorage.js';
 import { reactive, watch, nextTick } from 'vue';
 
 const source = readFileSync(
@@ -370,6 +370,34 @@ test('product cards compile with escaped Vue text and route helpers', () => {
     assert.ok(compiled.code.includes('ProductCatalogController.show.url'));
     assert.ok(compiled.code.includes('toDisplayString(product.name)'));
     assert.ok(!compiled.code.includes('innerHTML'));
+});
+
+test('incoming and restored replies keep ordinary prose outside bullet lists', () => {
+    const blocks = runInNewContext('(' + functionSource('messageTextBlocks') + ')');
+    const paragraphs = runInNewContext('(' + functionSource('messageParagraphs') + ')');
+    const presentation = {
+        intro: 'Check both requirements:\r\n- Socket\r\n- BIOS\r\nAsk before buying.',
+    };
+    const incoming = { role: 'assistant', retain: true, content: presentation.intro, presentation };
+    const values = new Map();
+    const storage = {
+        getItem: (key) => values.get(key),
+        setItem: (key, value) => values.set(key, value),
+        removeItem: (key) => values.delete(key),
+    };
+    const now = Date.now();
+    writeChatTranscript(storage, 'guest-a', { messages: [incoming] }, now + 60_000);
+    const [restored] = readChatTranscript(storage, 'guest-a', now).messages;
+
+    for (const reply of [incoming, restored]) {
+        const [paragraph] = paragraphs(reply);
+        assert.deepEqual(JSON.parse(JSON.stringify(blocks(paragraph.text))), [
+            { list: false, lines: ['Check both requirements:'] },
+            { list: true, lines: ['Socket', 'BIOS'] },
+            { list: false, lines: ['Ask before buying.'] },
+        ]);
+    }
+    assert.match(descriptor.template.content, /messageTextBlocks\(entry\.text\)[\s\S]*?<ul v-if="block\.list"[\s\S]*?<p v-else/);
 });
 
 test('product links follow their full descriptions without duplicating the bottom link list', () => {

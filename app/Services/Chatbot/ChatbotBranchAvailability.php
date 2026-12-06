@@ -87,7 +87,7 @@ class ChatbotBranchAvailability
         $previousQuery = $previous['search_query'] ?? (($state['active'] ?? null) === 'product' ? ($state['catalog_constraints']['category'] ?? '') : '');
         $previousScope = $catalog->knownStockScope($previousQuery);
         $clear = preg_match('/^(?:any brand|all brands|remove (?:the )?brand(?: filter)?)$/iu', $query) === 1;
-        $query = preg_replace('/^(?:available|do you (?:also )?have|what about|how about|kanang|katong|yung|iyong|ina nga)\s+/iu', '', $query) ?? $query;
+        $query = preg_replace('/^(?:(?:i believe|i think)\b[,:]?\s+)?(?:available|do you (?:also )?(?:have|sell|carry)|what about|how about|kanang|katong|yung|iyong|ina nga)\s+(?:any\s+)?/iu', '', $query) ?? $query;
         $query = preg_replace('/\s+(?:brand|instead)$/iu', '', $query) ?? $query;
         if ($query === '' || preg_match('/^[\p{L}\p{N} -]+$/u', $query) !== 1) {
             return null;
@@ -98,18 +98,17 @@ class ChatbotBranchAvailability
         }
         $remainder = $clear ? '' : trim(preg_replace('/\b'.preg_quote($brand, '/').'\b/iu', '', $query, 1) ?? $query);
         $remainder = preg_replace('/^(?:na|nga)\s+/iu', '', $remainder) ?? $remainder;
-        $explicit = $remainder === '' ? null : $catalog->resolveStandalone($remainder);
-        if ($remainder !== '' && $explicit === null) {
+        $genericProducts = preg_match('/^(?:products?|items?|(?:mga )?produkto)$/iu', $remainder) === 1;
+        $explicit = $remainder === '' || $genericProducts ? null : $catalog->resolveStandalone($remainder);
+        if ($remainder !== '' && ! $genericProducts && $explicit === null) {
             return null;
         }
-        if ($explicit === null && $previousScope === null) {
-            return null;
-        }
-        $scope = $explicit ?? $previousScope;
-        $search = $explicit === null ? $previousScope['label'] : $remainder;
-        $followUp = $previousScope !== null && $scope['category'] === $previousScope['category'] && $scope['query'] === $previousScope['query'];
-        $category = in_array($scope['query'], ['laptop', 'desktop'], true) && $scope['category'] === 'Laptops & Desktops'
-            ? $scope['query'] : (ChatbotProductRanking::FAMILIES[$scope['category']] ?? 'other');
+        $scope = $genericProducts ? null : ($explicit ?? $previousScope);
+        $search = $explicit === null ? ($scope['label'] ?? $brand) : $remainder;
+        $followUp = $scope !== null && $previousScope !== null
+            && $scope['category'] === $previousScope['category'] && $scope['query'] === $previousScope['query'];
+        $category = in_array($scope['query'] ?? '', ['laptop', 'desktop'], true) && $scope['category'] === 'Laptops & Desktops'
+            ? $scope['query'] : (ChatbotProductRanking::FAMILIES[$scope['category'] ?? ''] ?? 'other');
 
         return [
             'outcome' => 'supported', 'intent' => $followUp && ($previous['intent'] ?? null) === 'branch_availability' ? 'branch_availability' : 'discovery',

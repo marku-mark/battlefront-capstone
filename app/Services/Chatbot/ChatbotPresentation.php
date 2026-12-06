@@ -201,6 +201,7 @@ class ChatbotPresentation
     {
         $names = array_map(fn (string $name): string => Str::lower(Str::squish($name)), array_column($products, 'name'));
         usort($names, fn (string $first, string $second): int => strlen($second) <=> strlen($first));
+        $available = $products !== [] && array_all($products, fn (array $product): bool => $product['link_available'] ?? $this->productPageAvailable($product));
         $notices = [...array_column($products, 'demo_notice'), ...array_column($products, 'notice')];
         $lines = [];
         $inProduct = false;
@@ -210,14 +211,28 @@ class ChatbotPresentation
                 continue;
             }
             if (preg_match('/^(?:[-*•]|\d+[.)])?\s*(?:Product name|Pangalan ng produkto|Ngalan sa produkto|Ngalan sang produkto)\s*:\s*(.+)$/iu', $plain, $match) === 1
-                && $this->isCardName($match[1], $names)) {
+                && ($afterName = $this->afterCardName($match[1], $names)) !== null) {
                 $inProduct = true;
+                if ($afterName !== '') {
+                    $lines[] = '';
+                    $lines[] = $afterName;
+                }
 
                 continue;
             }
-            if ($inProduct && ($plain === ''
-                || preg_match('/^(?:[-*•]|\d+[.)])?\s*(?:Price|Presyo|Availability|Katayuan ng stock|Kahimtang sa stock|Kahimtangan sang stock|Link)\s*:/iu', $plain) === 1)) {
-                continue;
+            if ($inProduct && preg_match('/^(?:[-*•]|\d+[.)])?\s*(Price|Presyo|Availability|Katayuan ng stock|Kahimtang sa stock|Kahimtangan sang stock|Link)\s*:\s*(.*)$/iu', $plain, $field) === 1) {
+                [$value, $rest] = array_pad(preg_split('/(?<=[.!?])\h+(?=[\p{L}*])/u', $field[2], 2) ?: [], 2, '');
+                $priceLabel = in_array(Str::lower($field[1]), ['price', 'presyo'], true);
+                $price = rtrim($value, '.!');
+                if (! $priceLabel || $price === $this->unavailablePrice($language)
+                    || preg_match('/^(?:PHP\h*|₱\h*)?\d[\d,]*(?:\.\d{1,2})?$/iu', $price) === 1) {
+                    if ($rest !== '') {
+                        $lines[] = '';
+                        $lines[] = $rest;
+                    }
+
+                    continue;
+                }
             }
             if ($inProduct) {
                 $lines[] = '';
@@ -228,8 +243,8 @@ class ChatbotPresentation
 
         $paragraphs = preg_split('/\R\s*\R/u', trim(implode("\n", $lines))) ?: [];
 
-        $paragraphs = array_map(function (string $paragraph) use ($names, $language): string {
-            $paragraph = $this->condenseAvailabilityList($paragraph, $names, $language);
+        $paragraphs = array_map(function (string $paragraph) use ($names, $language, $available): string {
+            $paragraph = $this->condenseAvailabilityList($paragraph, $names, $language, $available);
             $opening = $this->withoutFactListing($paragraph, $names);
             if ($opening !== $paragraph) {
                 return $opening;
@@ -331,7 +346,7 @@ class ChatbotPresentation
      */
     public function finalize(array $presentation, string $language): array
     {
-        $presentation['intro'] = trim($presentation['intro'] ?? '');
+        $presentation['intro'] = $this->withoutBoldMarkup(trim($presentation['intro'] ?? ''));
 
         if (($presentation['products'] ?? []) !== []) {
             $products = array_values(collect($presentation['products'])->unique('id')->all());
@@ -384,7 +399,7 @@ class ChatbotPresentation
 
         if (($presentation['follow_up'] ?? '') !== '') {
             $intros = [$presentation['intro'], ...array_column($presentation['sections'] ?? [], 'intro')];
-            $presentation['follow_up'] = $this->uniqueParagraphs($presentation['follow_up'], implode("\n\n", $intros));
+            $presentation['follow_up'] = $this->uniqueParagraphs($this->withoutBoldMarkup($presentation['follow_up']), implode("\n\n", $intros));
         }
 
         $presentation['choices'] = collect($presentation['choices'] ?? [])->unique('question')->values()->all();
@@ -396,6 +411,11 @@ class ChatbotPresentation
         }
 
         return $presentation;
+    }
+
+    private function withoutBoldMarkup(string $text): string
+    {
+        return preg_replace('/(?<![\p{L}\p{N}*\\\\])\*\*(?![\s*])([^*\r\n]+?)(?<!\s)\*\*(?![\p{L}\p{N}*])/u', '$1', $text) ?? $text;
     }
 
     /** @param array<string, mixed> $action */
@@ -460,7 +480,7 @@ class ChatbotPresentation
     }
 
     /** @param list<string> $names */
-    private function condenseAvailabilityList(string $paragraph, array $names, string $language): string
+    private function condenseAvailabilityList(string $paragraph, array $names, string $language, bool $available): string
     {
         $names = array_values(array_filter($names, fn (string $name): bool => $name !== ''));
         if ($names === []) {
@@ -474,6 +494,18 @@ class ChatbotPresentation
         $list = $entry.'(?:'.$join.$entry.')*';
         $lead = '(?:(?:yes|oo|huo),?\s+)?(?:we\s+(?:have|stock)|may\s+ara\s+kami(?:\s+sang)?|(?:naa|aduna)\s+(?:kami|mi)(?:\s+(?:nga|og|ug))?|(?:meron|mayroon)(?:\s+po)?\s+kaming|may\s+stock)';
         $location = '(?:available\s+|in stock\s+)?(?:at|in|sa|diri sa|dinhi sa|dito sa)\s+(?:(?:the|among|aming|amon)\s+)?(?:branch sa\s+)?Sagay(?:\s+(?:City|branch))?';
+        if ($language === 'hil') {
+            $count = '(?:[0-9]+|isa|duha|tatlo|apat|lima|anom|pito|walo|siyam|napulo)';
+            $stockEntry = $name.'\h*\('.$count.'\h+ka\h+(?:stock|unit(?:s)?|buok|bilog)\)';
+            $stockList = $stockEntry.'(?:'.$join.$stockEntry.')*';
+            $stockOpening = '/^(?:huo,\h+)?may\h+y?ara\h+(?:man\h+)?kami\h+sang\h+'.$stockList.'\h+'.$location.'(?:[.!](?=\s|$)|$)/iu';
+            $cleaned = preg_replace_callback($stockOpening, fn (): string => $available
+                ? app(ChatbotLocalizedResponse::class)->text('These matching products are available at the Sagay branch.', $language)
+                : $this->catalogOpening($language), $paragraph, 1);
+            if ($cleaned !== null && $cleaned !== $paragraph) {
+                return $cleaned;
+            }
+        }
         $listLead = '(?:'.$lead.'|here\s+(?:are|is)|narito|ania|ari)\b[^.!?\r\n:]*:';
         $pattern = '/^(?:(?<intro>'.$listLead.')\s*'.$list.'|'
             .$lead.'\s+'.$list.'(?:\s+(?<stock>'.$location.'|in stock))?)(?:[.!](?=\s|$)|$)/iu';
@@ -523,15 +555,15 @@ class ChatbotPresentation
     }
 
     /** @param list<string> $names */
-    private function isCardName(string $text, array $names): bool
+    private function afterCardName(string $text, array $names): ?string
     {
         foreach ($names as $name) {
-            if ($name !== '' && preg_match('/^'.$this->productNameExpression($name).'$/iu', trim($text)) === 1) {
-                return true;
+            if ($name !== '' && preg_match('/^'.$this->productNameExpression($name).'(?:[.!?]\h+(.+)|[.!?])?$/iu', trim($text), $match) === 1) {
+                return $match[1] ?? '';
             }
         }
 
-        return false;
+        return null;
     }
 
     private function productNamePattern(string $name): string

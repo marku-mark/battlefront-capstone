@@ -293,6 +293,22 @@ function remainingActions(message, sectionOnly = false) {
         && !(action.kind === 'product' && message.presentation?.products?.some((product) => product.id === action.id)));
 }
 
+function messageTextBlocks(text) {
+    const blocks = [];
+    for (const line of text.split(/\r?\n/)) {
+        const bullet = line.match(/^\s*-\s+(\S.*)$/);
+        const list = bullet !== null;
+        const content = list ? bullet[1] : line;
+        const previous = blocks.at(-1);
+        if (previous?.list === list) {
+            previous.lines.push(content);
+        } else {
+            blocks.push({ list, lines: [content] });
+        }
+    }
+    return blocks;
+}
+
 function choiceAvailable(section) {
     return Boolean(section?.choice_context && section.choice_expires_at * 1000 > Date.now());
 }
@@ -576,28 +592,12 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
                                         v-for="(entry, index) in messageParagraphs({ ...message, presentation: section }, Boolean(message.presentation?.sections))"
                                         :key="index"
                                     >
-                                        <ul
-                                            v-if="
-                                                entry.text
-                                                    .trim()
-                                                    .startsWith('- ')
-                                            "
-                                            class="list-disc space-y-1 pl-4"
-                                        >
-                                            <li
-                                                v-for="(
-                                                    line, lineIndex
-                                                ) in entry.text
-                                                    .trim()
-                                                    .split('\n')"
-                                                :key="lineIndex"
-                                            >
-                                                {{ line.replace(/^-\s*/, '') }}
-                                            </li>
-                                        </ul>
-                                        <p v-else class="whitespace-pre-wrap">
-                                            {{ entry.text }}
-                                        </p>
+                                        <template v-for="(block, blockIndex) in messageTextBlocks(entry.text)" :key="blockIndex">
+                                            <ul v-if="block.list" class="list-disc space-y-1 pl-4">
+                                                <li v-for="(line, lineIndex) in block.lines" :key="lineIndex">{{ line }}</li>
+                                            </ul>
+                                            <p v-else class="whitespace-pre-wrap">{{ block.lines.join('\n') }}</p>
+                                        </template>
                                         <span v-for="action in entry.actions" :key="action.id">Link: <Link
                                             :href="actionUrl(action)"
                                             class="text-primary-ink focus-visible:ring-ring underline focus-visible:ring-2"

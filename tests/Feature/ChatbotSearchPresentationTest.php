@@ -2,10 +2,13 @@
 
 use App\Actions\Chatbot\Context\ResolveProductContext;
 use App\Actions\Chatbot\RenderChatbotFallback;
+use App\Ai\Agents\ChatbotEvidenceAgent;
 use App\Ai\Agents\ChatbotIntentAgent;
+use App\Ai\Agents\ChatbotValidationAgent;
 use App\Enums\ChatbotQueryCategory;
 use App\Models\Branch;
 use App\Models\Category;
+use App\Models\Inventory;
 use App\Models\Product;
 use App\Repositories\Catalog\CatalogSearch;
 use App\Repositories\Catalog\ProductCatalogRepository;
@@ -134,6 +137,102 @@ test('conversational stock summaries leave one natural opening above authoritati
     ['May ara kami sang mga keyboard sa Sagay branch: AOC Gaming Keyboard GK410 (PHP 1,500.00, 2 left), and Atlas Keyboard (PHP 650.00, 1 left).', 'May ara kami sang mga keyboard sa Sagay branch:'],
     ['May ara kami sang mga keyboard sa Sagay branch. AOC Gaming Keyboard GK410 (PHP 1,500.00, 2 left), and Atlas Keyboard (PHP 650.00, 1 left).', 'May ara kami sang mga keyboard sa Sagay branch.'],
 ]);
+
+test('Hiligaynon stock summaries leave quantities to the cards in single and multipart replies', function (string $status, string $opening, bool $multipart) {
+    config(['ai_integration.localization_enabled' => true]);
+    $formatter = app(ChatbotPresentation::class);
+    $products = [
+        ['id' => 7, 'name' => 'Atlas RAM', 'price' => '900.00', 'inventory' => ['status' => 'in_stock', 'quantity' => 5]],
+        ['id' => 8, 'name' => 'Orion RAM', 'price' => '1200.00', 'inventory' => ['status' => $status, 'quantity' => $status === 'low_stock' ? 3 : null]],
+    ];
+    $stockList = 'May yara man kami sang Atlas RAM (lima ka stock) kag Orion RAM (tatlo ka stock) sa Sagay.';
+    $advice = 'Susiha ang specifications sang motherboard.';
+    $section = $formatter->build([
+        'category' => ChatbotQueryCategory::Product, 'source' => 'fallback', 'message' => 'Here are the matches.',
+    ], ['products' => $products], 'May ara kamo RAM?', null, 'hil');
+    if ($multipart) {
+        $section = [...$section, 'heading' => 'RAM', 'intro' => "$stockList $advice"];
+        $reply = $formatter->finalize(['sections' => [$section]], 'hil');
+        $section = $reply['sections'][0];
+    } else {
+        $section = $formatter->build([
+            'category' => ChatbotQueryCategory::Product, 'source' => 'gemini', 'message' => "$stockList $advice",
+        ], ['products' => $products], 'May ara kamo RAM?', null, 'hil');
+        $reply = $formatter->finalize($section, 'hil');
+        $section = $reply;
+    }
+
+    expect($section['intro'])->toBe("$opening $advice");
+    expect($section['products'][1]['link_available'])->toBe($status === 'low_stock');
+    $text = $formatter->plainText($reply, '');
+    expect(substr_count($text, 'Atlas RAM'))->toBe(1)
+        ->and(substr_count($text, 'Orion RAM'))->toBe(1)
+        ->and($text)->toContain('PHP 900.00', 'PHP 1,200.00', '5 ang available')
+        ->not->toContain('lima ka stock', 'tatlo ka stock');
+})->with([
+    'single search' => ['low_stock', 'May stock sini nga mga produkto sa Sagay branch.', false],
+    'multipart search' => ['low_stock', 'May stock sini nga mga produkto sa Sagay branch.', true],
+    'unavailable stock' => ['out_of_stock', 'Ari ang mga produkto nga nagaigo sa imo ginapangita.', false],
+    'unconfirmed stock' => ['unknown', 'Ari ang mga produkto nga nagaigo sa imo ginapangita.', false],
+]);
+
+test('web and mobile retain advice after a duplicate product price field', function (string $endpoint, string $prefix) {
+    config([
+        'ai_integration.enabled' => true,
+        'ai_integration.gemini.max_calls' => 2,
+        'ai_integration.gemini.validation_enabled' => true,
+    ]);
+    $storage = Category::factory()->create(['name' => 'Storage']);
+    $first = Product::factory()->for($storage)->create(['name' => 'Atlas SSD', 'price' => 2000, 'discount_price' => null]);
+    $second = Product::factory()->for($storage)->create(['name' => 'Orion SSD', 'price' => 3000, 'discount_price' => null]);
+    Inventory::factory()->for($first)->create(['quantity' => 10]);
+    Inventory::factory()->for($second)->create(['quantity' => 10]);
+    $advice = 'Check the connector before buying.';
+    $comparison = 'Atlas SSD has the lower listed price.';
+    $answer = "Product name: Atlas SSD\nPrice: PHP 2,000.00. **Check the connector** before buying.\nAvailability: In stock at Sagay\n\n**Price:** $comparison";
+    ChatbotEvidenceAgent::fake([[
+        'evidence_ids' => ['product:'.$first->id, 'product:'.$second->id], 'answer' => $answer,
+    ]])->preventStrayPrompts();
+    ChatbotValidationAgent::fake([['verdict' => 'approve']])->preventStrayPrompts();
+    if ($prefix === '') {
+        $this->withSession([])->withCredentials()->withCookie(config('session.cookie'), session()->getId());
+    }
+
+    $response = $this->postJson($endpoint, ['message' => 'Compare Atlas SSD versus Orion SSD prices'])
+        ->assertOk()->assertJsonPath($prefix.'source', 'gemini')
+        ->assertJsonPath($prefix.'presentation.intro', "$advice\n\nPrice: $comparison");
+
+    $text = $response->json($prefix.'message');
+    expect($text)->toContain($advice, $comparison, 'Price: PHP 3,000.00')->not->toContain('**');
+    expect(substr_count($text, 'PHP 2,000.00'))->toBe(1);
+})->with([
+    'web' => ['/chatbot', ''],
+    'mobile' => ['/api/v1/chatbot', 'data.'],
+]);
+
+test('paired bold markers are removed from assistant prose without changing technical asterisks', function () {
+    $formatter = app(ChatbotPresentation::class);
+
+    $presentation = $formatter->finalize([
+        'intro' => '**Check the connector** on the 3*5dBi model.',
+        'follow_up' => 'Would you like **another option**? Keep X**Y**Z as written.',
+    ], 'en');
+
+    expect($presentation['intro'])->toBe('Check the connector on the 3*5dBi model.')
+        ->and($presentation['follow_up'])->toBe('Would you like another option? Keep X**Y**Z as written.');
+});
+
+test('product name fields and explanatory price lines preserve their advice', function () {
+    $formatter = app(ChatbotPresentation::class);
+
+    $intro = $formatter->withoutProductFields(
+        "Product name: Atlas SSD. Check your available slots.\nPrice: Installation labor is separate.",
+        [['name' => 'Atlas SSD']],
+        'en',
+    );
+
+    expect($intro)->toBe("Check your available slots.\n\nPrice: Installation labor is separate.");
+});
 
 test('availability openings leave repeated product names to their cards', function (string $language, string $summary, string $opening) {
     config(['ai_integration.localization_enabled' => true]);
@@ -731,6 +830,41 @@ test('specific short catalog searches exclude products which only mention the re
     'motherboard bundle' => ['motherboard bundle', 'Bundles & Packages', 'BUNDLE AMD PROCESSOR AND KEYTECH MOTHERBOARD', 'Keyboard and Mouse Bundle', 'Bundles & Packages'],
     'mouse pad' => ['mouse pad', 'Peripherals', 'Atlas Mouse Pad', 'Atlas Gaming Mouse', 'Peripherals'],
     'gender changer remains separate' => ['gender changer', 'Power Accessories', 'MINI GENDER CHANGER', 'CHARGER FOR LAPTOP ASUS', 'Power Accessories'],
+]);
+
+test('brand product requests find the same available products as a bare brand', function (string $endpoint, bool $modelLed) {
+    config([
+        'scout.driver' => 'null',
+        'ai_integration.enabled' => $modelLed,
+        'ai_integration.model_led' => $modelLed,
+    ]);
+    $peripherals = Category::factory()->create(['name' => 'Peripherals']);
+    $keyboard = Product::factory()->available()->for($peripherals)->create(['name' => 'Gaming Keyboard HP K300', 'brand' => 'HP']);
+    $mouse = Product::factory()->available()->for($peripherals)->create(['name' => 'Gaming Mouse HP M160', 'brand' => 'HP']);
+    Product::factory()->for($peripherals)->create(['name' => 'Gaming Mouse HP M200', 'brand' => 'HP']);
+    Product::factory()->available()->for($peripherals)->create(['name' => 'Gaming Mouse Dell MS116', 'brand' => 'Dell']);
+
+    $prefix = $endpoint === '/chatbot' ? '' : 'data.';
+    if ($prefix === '') {
+        $this->withSession([])->withCredentials()->withCookie(config('session.cookie'), session()->getId());
+    }
+    $token = null;
+    foreach ([
+        ['do you have hp products?', [$keyboard->id, $mouse->id]],
+        ['i believe do you have hp products', [$keyboard->id, $mouse->id]],
+        ['hp', [$keyboard->id, $mouse->id]],
+        ['HP keyboard', [$keyboard->id]],
+        ['Hp products', [$keyboard->id, $mouse->id]],
+    ] as [$message, $expectedIds]) {
+        $reply = $this->postJson($endpoint, ['message' => $message, 'context_token' => $token])->assertOk();
+        expect(array_column($reply->json($prefix.'presentation.products'), 'id'))->toEqualCanonicalizing($expectedIds, $message);
+        $token = $reply->json($prefix.'context_token');
+        expect($token)->toBeString();
+    }
+})->with([
+    'web' => ['/chatbot', false],
+    'mobile' => ['/api/v1/chatbot', false],
+    'model-led fallback' => ['/chatbot', true],
 ]);
 
 test('brand-only results omit the reset that would broaden the search to the entire catalog', function () {
