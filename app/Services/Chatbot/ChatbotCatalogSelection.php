@@ -89,6 +89,10 @@ class ChatbotCatalogSelection
             return ['products' => [], 'clarification' => $price['error'], 'clarification_code' => 'invalid_price_range'];
         }
         $constraints = [...$intent, ...$price];
+        $catalogCategoryId = $intent['catalog_category_id'] ?? ($followUp ? ($previous['catalog_category_id'] ?? null) : null);
+        if (is_int($catalogCategoryId)) {
+            $constraints['catalog_category_id'] = $catalogCategoryId;
+        }
         $constraints['product_role'] = $this->ranking->accessoryRequest($message) ? 'accessory' : ($intent['product_role'] ?? ($followUp ? ($previous['product_role'] ?? 'main') : 'main'));
         if ($followUp && ($previous['product_role'] ?? null) === 'accessory' && ! $this->ranking->accessoryRequest($message)) {
             $constraints['product_role'] = 'accessory';
@@ -100,7 +104,8 @@ class ChatbotCatalogSelection
         $mentions = array_values(array_filter($mentions, fn (string $name): bool => mb_stripos($allowed, $name) !== false));
         $scope = $price['scope'];
         $explicitPrevious = $intent['position'] > 0 || $scope === 'previous'
-            || ($followUp && in_array($intent['intent'], ['facts', 'comparison', 'compatibility'], true));
+            || ($followUp && in_array($intent['intent'], ['facts', 'comparison', 'compatibility'], true)
+                && ! ($intent['intent'] === 'facts' && isset($intent['catalog_label']) && $mentions !== []));
         $alternatives = $price['cheaper'] || preg_match('/\b(?:alternatives?|similar to)\b/iu', $message) === 1;
         $ids = null;
         if ($explicitPrevious && ! $alternatives) {
@@ -125,6 +130,9 @@ class ChatbotCatalogSelection
             if ($followUp && ($query === '' || $intent['category_key'] === 'other')) {
                 $query = $previous['search_query'] ?? $query;
             }
+            if (isset($constraints['catalog_category_id'])) {
+                $query = $intent['catalog_label'] ?? $previous['search_query'] ?? $query;
+            }
         }
         $broad = preg_match('/^\s*(?:what products (?:do you have|are available)|what do you (?:sell|have)|browse (?:the )?catalog|(?:cheapest|most expensive) (?:products|items)(?: including accessories)?)\s*[?.!]*$/iu', $message) === 1;
         if ($broad) {
@@ -142,6 +150,7 @@ class ChatbotCatalogSelection
             'price' => array_intersect_key($price, array_flip(['sort', 'minimum', 'maximum', 'minimum_inclusive', 'maximum_inclusive'])),
             'product_role' => $constraints['product_role'], 'brand' => $intent['brand'], 'capacity' => $intent['capacity'],
             'excluded_brands' => $constraints['excluded_brands'], 'use_case' => $intent['use_case'],
+            ...array_intersect_key($constraints, ['catalog_category_id' => true]),
         ];
         if ($decision['goal'] !== 'unspecified') {
             $selection = [...$selection, 'shopping_goal' => $decision['goal'], 'shopping_host' => $decision['host'],
@@ -328,7 +337,8 @@ class ChatbotCatalogSelection
             $context['selection_constraints']['branch_product_ids'] = $request->productIds;
         }
         if ($products === []) {
-            $labels = array_filter([$intent['brand'], $intent['category_key'] === 'other' ? 'the requested product' : $intent['category_key'],
+            $scopeLabel = $intent['catalog_label'] ?? app(CatalogSearchIntent::class)->resolve($query)['category'] ?? 'the requested product';
+            $labels = array_filter([$intent['brand'], $scopeLabel,
                 $price['minimum'] !== null ? ($price['minimum_inclusive'] ? 'at least' : 'above').' PHP '.$price['minimum'] : '',
                 $price['maximum'] !== null ? ($price['maximum_inclusive'] ? 'up to' : 'under').' PHP '.$price['maximum'] : '',
                 $constraints['excluded_brands'] !== [] ? 'excluding '.implode(', ', $constraints['excluded_brands']) : '']);

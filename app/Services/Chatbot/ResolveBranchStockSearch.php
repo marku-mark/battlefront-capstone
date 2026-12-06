@@ -3,6 +3,7 @@
 namespace App\Services\Chatbot;
 
 use App\Actions\Chatbot\Context\ResolveProductContext;
+use App\Models\Category;
 use App\Models\Product;
 use App\Repositories\Catalog\CatalogSearchIntent;
 
@@ -32,6 +33,10 @@ class ResolveBranchStockSearch
             ?? $this->catalog->knownStockScope($previousScope)
             ?? $this->catalog->knownStockScope($this->branches->stockCatalogQuery($intent['search_query']))
             ?? $this->catalog->knownStockScope($defaultScope ?: '');
+        if (is_int($constraints['catalog_category_id'] ?? null)) {
+            $category = Category::query()->whereKey($constraints['catalog_category_id'])->where('is_active', true)->value('name');
+            $scope = $category === null ? null : ['category' => $category, 'query' => '', 'label' => $category];
+        }
 
         $ids ??= $this->identifiers($message, $intent['product_mentions']);
         if ($ids === null && $intent['reference'] === 'previous' && ! in_array($intent['constraint_updates']['brand'] ?? null, ['set', 'clear'], true)

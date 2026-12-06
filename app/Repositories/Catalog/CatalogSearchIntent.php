@@ -61,12 +61,18 @@ class CatalogSearchIntent
         'Vending & Coin-Op Machine Parts' => ['coin' => 'coin', 'coin slot' => 'coinslot', 'coinslot' => 'coinslot', 'pisowifi' => 'piso', 'piso wifi' => 'piso', 'water timer' => 'timer', 'water pump' => 'pump', 'video game timer' => 'timer'],
     ];
 
+    /** @return list<string> */
+    public static function categoryNames(): array
+    {
+        return array_keys(self::CATEGORIES);
+    }
+
     /** Public, curated catalog vocabulary only; never derive these words from customer input.
      * @return list<string>
      */
     public static function publicTerms(): array
     {
-        $phrases = array_keys(self::CATEGORIES);
+        $phrases = self::categoryNames();
         foreach (self::CATEGORIES as $aliases) {
             $phrases = [...$phrases, ...$aliases];
         }

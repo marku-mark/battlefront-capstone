@@ -4,6 +4,7 @@ use App\Ai\Agents\ChatbotEvidenceAgent;
 use App\Ai\Agents\ChatbotUnderstandingAgent;
 use App\Ai\Agents\ChatbotValidationAgent;
 use App\Enums\ChatbotQueryCategory;
+use App\Models\Branch;
 use App\Models\Category;
 use App\Models\Product;
 use App\Services\Chatbot\ChatbotPresentation;
@@ -13,6 +14,7 @@ test('web and mobile replies use the same finalized presentation text', function
     config(['ai_integration.enabled' => false, 'scout.driver' => 'null']);
     Product::factory()->available()->for(Category::factory()->create(['name' => 'Monitor']))
         ->create(['name' => 'Atlas Monitor', 'price' => 2200, 'discount_price' => null]);
+    Branch::factory()->create(['city' => 'Sagay']);
 
     $web = $this->postJson('/chatbot', ['message' => $question])->assertOk();
     $mobile = $this->postJson('/api/v1/chatbot', ['message' => $question])->assertOk();
@@ -28,6 +30,10 @@ test('web and mobile replies use the same finalized presentation text', function
     'clarification' => 'Can you find me a laptop?',
     'no match' => 'Show monitors under PHP 1000.',
     'product result' => 'Show me monitors.',
+    'branch' => 'Where is the Sagay branch?',
+    'payment guidance' => 'What payment methods do you accept?',
+    'private support' => 'Where is my order?',
+    'comparison' => 'Compare Atlas Monitor and Beacon Monitor.',
 ]);
 
 test('shopping replies narrow a search across a greeting budget use and correction', function (bool $mobile) {

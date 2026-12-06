@@ -5,6 +5,7 @@ use App\Models\Branch;
 use App\Models\Category;
 use App\Models\Inventory;
 use App\Models\Product;
+use App\Repositories\Catalog\CatalogSearchIntent;
 use App\Repositories\Catalog\ProductCatalogRepository;
 use App\Services\Chatbot\ChatbotCatalogSelection;
 use App\Services\Chatbot\ChatbotConversation;
@@ -12,6 +13,105 @@ use App\Services\Chatbot\ChatbotConversationToken;
 use App\Services\Chatbot\ChatbotMultipartResponse;
 use App\Services\Chatbot\ModelLedChatbot;
 use Illuminate\Support\Facades\Http;
+
+test('a new two product request after RAM budget refinements searches both clauses independently', function (bool $mobile, string $question) {
+    config(['ai_integration.enabled' => false, 'scout.driver' => 'null']);
+    $memory = Category::factory()->create(['name' => 'RAM']);
+    $ram = Product::factory()->available()->for($memory)->create(['name' => 'Atlas RAM', 'price' => 750, 'discount_price' => null]);
+    $boundary = Product::factory()->available()->for($memory)->create(['name' => 'Orion RAM', 'price' => 900, 'discount_price' => null]);
+    $board = Product::factory()->available()->for(Category::factory()->create(['name' => 'Motherboard']))
+        ->create(['name' => 'Atlas Motherboard', 'price' => 2400, 'discount_price' => null]);
+    $monitor = Product::factory()->available()->for(Category::factory()->create(['name' => 'Monitor']))
+        ->create(['name' => 'Atlas Monitor', 'price' => 1900, 'discount_price' => null]);
+
+    if (! $mobile) {
+        $this->withSession([]);
+        $this->withCredentials()->withCookie(config('session.cookie'), session()->getId());
+    }
+    $endpoint = $mobile ? '/api/v1/chatbot' : '/chatbot';
+    $prefix = $mobile ? 'data.' : '';
+    $token = null;
+    $send = function (string $message) use (&$token, $endpoint, $prefix) {
+        $response = $this->postJson($endpoint, ['message' => $message, 'context_token' => $token])->assertOk();
+        $token = $response->json($prefix.'context_token');
+
+        return $response;
+    };
+    $send('hey brother');
+    $send('do you have ram right now?')->assertJsonCount(2, $prefix.'presentation.products');
+    $send('what about under 500 only?')->assertJsonCount(0, $prefix.'presentation.products');
+    $send('what about under 900 pesos?')->assertJsonCount(1, $prefix.'presentation.products')
+        ->assertJsonPath($prefix.'presentation.products.0.id', $ram->id);
+    expect(array_column($send('under 1k?')->json($prefix.'presentation.products'), 'id'))
+        ->toEqualCanonicalizing([$ram->id, $boundary->id]);
+
+    $this->travel(61)->seconds();
+    $reply = $send($question);
+    expect(array_map(fn (array $section): array => array_column($section['products'], 'id'), $reply->json($prefix.'presentation.sections')))
+        ->toBe([[$board->id], [$monitor->id]]);
+    expect($reply->json($prefix.'message'))->not->toContain('Atlas RAM', 'PHP 1,000.00');
+})->with([false, true])->with([
+    'do you also have motherboard and monitor?',
+    'do you have motherboard and monitor?',
+    'Motherboard? Monitor?',
+    'Motherboard. Monitor.',
+]);
+
+test('every registered category can be the first section of a catalog reply', function (string $name) {
+    config(['ai_integration.enabled' => false, 'scout.driver' => 'null']);
+    $first = Product::factory()->available()->for(Category::factory()->create(['name' => $name]))->create([
+        'name' => $name === 'Printer' ? 'PRINTER Atlas' : 'Atlas '.$name,
+    ]);
+    $otherCategory = $name === 'Monitor' ? 'RAM' : 'Monitor';
+    $second = Product::factory()->available()->for(Category::factory()->create(['name' => $otherCategory]))
+        ->create(['name' => 'Orion '.$otherCategory]);
+
+    $result = app(ChatbotConversation::class)->respond("Do you also have {$name} and {$otherCategory}?", null, null, 'catalog-pair');
+
+    expect(array_map(fn (array $section): array => array_column($section['products'], 'id'), $result['presentation']['sections'] ?? []))
+        ->toBe([[$first->id], [$second->id]]);
+    Http::assertNothingSent();
+})->with(fn () => CatalogSearchIntent::categoryNames());
+
+test('a newly published category can be searched with another product category', function () {
+    $custom = Category::factory()->create(['name' => 'Science & Education Equipment']);
+    $tool = Product::factory()->available()->for($custom)->create(['name' => 'Atlas microscope']);
+    $monitor = Product::factory()->available()->for(Category::factory()->create(['name' => 'Monitor']))
+        ->create(['name' => 'Orion Monitor']);
+    Product::factory()->available()->for($custom)->create(['name' => 'Hidden microscope', 'is_active' => false]);
+
+    $result = app(ChatbotConversation::class)->respond('Can I also get Science & Education Equipment and a monitor?', null, null, 'custom-category');
+
+    expect(array_map(fn (array $section): array => array_column($section['products'], 'id'), $result['presentation']['sections'] ?? []))
+        ->toBe([[$tool->id], [$monitor->id]]);
+});
+
+test('two exact products in one category keep distinct sections through an ordinal refinement', function (string $question) {
+    $category = Category::factory()->create(['name' => 'Monitor']);
+    $first = Product::factory()->available()->for($category)->create([
+        'name' => 'Atlas R&D, Series A', 'price' => 1000, 'discount_price' => null,
+    ]);
+    $second = Product::factory()->available()->for($category)->create([
+        'name' => 'Orion display', 'product_code' => 'ORN-4.2/B', 'price' => 2000, 'discount_price' => null,
+    ]);
+    $chatbot = app(ChatbotConversation::class);
+    $reply = $chatbot->respond($question, null, null, 'exact-pair');
+    $sections = $reply['presentation']['sections'] ?? [];
+    expect(array_column($sections, 'heading'))->toBe([$first->name, $second->name]);
+    expect(array_map(fn (array $section): array => array_column($section['products'], 'id'), $sections))
+        ->toBe([[$first->id], [$second->id]]);
+
+    $updated = $chatbot->respond('second section under PHP 2500', null, $reply['context_token'], 'exact-pair');
+    expect(array_column($updated['presentation']['sections'][0]['products'], 'id'))->toBe([$second->id]);
+    $updated = $chatbot->respond('first section under PHP 1500', null, $updated['context_token'], 'exact-pair');
+    expect(array_column($updated['presentation']['sections'][0]['products'], 'id'))->toBe([$first->id]);
+
+    $second->inventory()->update(['quantity' => 0]);
+    $updated = $chatbot->respond('second section stock?', null, $updated['context_token'], 'exact-pair');
+    expect($updated['presentation']['sections'][0]['products'][0]['stock'])->toContain('Out of stock');
+    expect($updated['presentation']['sections'][0]['products'][0]['link_available'])->toBeFalse();
+    expect($updated['plain_message'])->toContain('Link: Product page unavailable')->not->toContain('/products/'.$second->id);
+})->with(['Do you also have "Atlas R&D, Series A" and ORN-4.2/B?', '"Atlas R&D, Series A"? ORN-4.2/B?']);
 
 test('a mobile multipart choice applies only to its original product section', function () {
     config(['scout.driver' => 'null']);
@@ -403,6 +503,7 @@ test('three local requests ask to narrow without returning partial results', fun
     config(['ai_integration.enabled' => $modelLed, 'ai_integration.model_led' => $modelLed, 'ai_integration.multipart' => $modelLed]);
     compoundCatalogFixture();
     $reply = app(ChatbotConversation::class)->respond('RAM and motherboard and monitor', null, null, 'overflow');
+    expect($reply['presentation']['clarification'])->toBeTrue();
     expect($reply['message'])->toContain('up to two separate requests');
     expect($reply['presentation']['products'])->toBe([]);
     Http::assertNothingSent();

@@ -595,7 +595,7 @@ test('catalog fallback keeps a qualification and renders the same facts in API t
         'follow_up' => 'Would you like to adjust your budget?',
     ], $message);
 
-    expect($text)->toBe("Memory:\n\nAtlas RAM requires a DDR4 motherboard.\n\nYour filters: Sagay\n\nProduct name: Atlas RAM\nPrice: Price unavailable\nAvailability: Stock is unconfirmed\nLink: View Product /products/7\n{$notice}\n\nStorage:\n\nNo matching SSDs.\n\nWould you like to adjust your budget?");
+    expect($text)->toBe("Memory:\n\nAtlas RAM requires a DDR4 motherboard.\n\nYour filters: Sagay\n\nProduct name: Atlas RAM\nPrice: Price unavailable\nAvailability: Stock is unconfirmed\nLink: Product page unavailable\n{$notice}\n\nStorage:\n\nNo matching SSDs.\n\nWould you like to adjust your budget?");
 });
 
 test('final product replies render repeated explanations and follow-up prompts only once', function () {

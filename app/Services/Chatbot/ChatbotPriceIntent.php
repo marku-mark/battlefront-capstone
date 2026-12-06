@@ -29,7 +29,7 @@ class ChatbotPriceIntent
             $error = 'Please provide a non-negative price range in PHP.';
         }
         $query = preg_replace('/\b(?:'.$descending.'|'.$ascending.')\b/u', ' ', $query);
-        $amount = '(?:PHP\s*|\x{20B1}\s*)?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*k?)(?![\p{L}\p{N},]|\.(?!\s|[?!]|$))';
+        $amount = '(?:PHP\s*|\x{20B1}\s*)?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*k?)(?![\p{L}\p{N},]|\.(?!\s|[?!]|$))(?:\s+pesos?\b)?';
         $minimum = isset($model['minimum_php']) ? $this->money((string) $model['minimum_php']) : null;
         $maximum = isset($model['maximum_php']) ? $this->money((string) $model['maximum_php']) : null;
         $minimumInclusive = is_bool($model['minimum_inclusive'] ?? null) ? $model['minimum_inclusive'] : true;

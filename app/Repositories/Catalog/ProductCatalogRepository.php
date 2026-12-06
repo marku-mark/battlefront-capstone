@@ -138,13 +138,17 @@ class ProductCatalogRepository
         $maximum = $constraints['maximum'] ?? null;
         $minimumInclusive = $constraints['minimum_inclusive'] ?? true;
         $maximumInclusive = $constraints['maximum_inclusive'] ?? true;
+        $categoryId = $constraints['catalog_category_id'] ?? null;
         $intent = $stockScope ?? app(CatalogSearchIntent::class)->resolve($search);
+        if ($categoryId !== null && $intent === null) {
+            $search = '';
+        }
         $computerType = null;
         if (($intent['category'] ?? null) === 'Laptops & Desktops' && preg_match('/^(laptop|desktop)(?:\s|$)/u', $intent['query'], $subtype)) {
             $computerType = $subtype[1];
             $intent['query'] = trim(substr($intent['query'], strlen($computerType)));
         }
-        $query = $this->catalogQuery(['q' => $search], $intent, $useProvider, chatbot: true, providerResult: $providerResult)->customerAvailable()
+        $query = $this->catalogQuery(['q' => $search, 'category_id' => $categoryId], $intent, $useProvider, chatbot: true, providerResult: $providerResult)->customerAvailable()
             ->with('inventory:id,product_id,quantity,reorder_level');
         if ($stockScope !== null) {
             $this->whereSearchCategory($query, $stockScope['category']);

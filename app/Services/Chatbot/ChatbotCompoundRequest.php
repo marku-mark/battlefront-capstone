@@ -24,7 +24,8 @@ class ChatbotCompoundRequest
         $price = app(ChatbotPriceIntent::class)->resolve($query);
         $shared = preg_match('/\b(?:both|each|every one|pareho|parehong|duha)\b/iu', $query) === 1;
         $clean = trim(preg_replace('/\b(?:both|each|every one|pareho|parehong|duha|only)\b/iu', '', $query) ?? $query);
-        $parts = app(ChatbotMultipartResponse::class)->categoryList($clean);
+        $compoundMessage = preg_replace('/"[^"]*"(*SKIP)(*F)|\b(?:both|each|every one|pareho|parehong|duha|only)\b/iu', '', $message) ?? $message;
+        $parts = app(ChatbotMultipartResponse::class)->categoryList($compoundMessage);
         $fields = $this->priceFields($price);
         if ($shared) {
             $capacity = $language->interpret($query)['capacity'];
@@ -94,7 +95,7 @@ class ChatbotCompoundRequest
         if ($sections === []) {
             return null;
         }
-        $intents = array_column($sections, 'intent');
+        $intents = array_map(fn (array $section): array => $section['intent'], $sections);
         $selected = $this->matching($clean, $intents);
         if ($selected === [] && app(CatalogSearchIntent::class)->resolve($clean) !== null) {
             return null;
@@ -104,7 +105,7 @@ class ChatbotCompoundRequest
             foreach ($sections as $index => $section) {
                 $part = app(ChatbotShoppingDecision::class)->continuation($message, $section['constraints']);
                 if ($part !== null) {
-                    $continuations[$index] = $part;
+                    $continuations[$index] = [...$part, 'section_index' => $index];
                 }
             }
             if (count($continuations) === 1) {
@@ -151,7 +152,7 @@ class ChatbotCompoundRequest
                 continue;
             }
             $previousBrand = $intent['brand'];
-            $intent = [...$intent, ...($state['pending_section'] ?? []), ...$fields, 'reference' => 'previous', 'operation' => 'refine'];
+            $intent = [...$intent, ...($state['pending_section'] ?? []), ...$fields, 'section_index' => $index, 'reference' => 'previous', 'operation' => 'refine'];
             if ($intent['other_brand'] ?? false) {
                 $refinement = app(ChatbotBranchAvailability::class)->shoppingIntent('any other brand', [
                     'active' => 'product',
@@ -163,14 +164,21 @@ class ChatbotCompoundRequest
                 }
                 unset($intent['other_brand']);
             }
-            if (preg_match('/\b(first|second|third)\b/iu', $query, $ordinal)) {
+            if ($this->sectionOrdinal($query) === null && preg_match('/\b(first|second|third)\b/iu', $query, $ordinal)) {
                 $intent['position'] = ['first' => 1, 'second' => 2, 'third' => 3][mb_strtolower($ordinal[1])];
                 $intent['intent'] = 'facts';
             }
             $intent['search_query'] = trim($intent['search_query']);
-            if ($intent['brand'] !== $previousBrand || ($intent['clear_brand'] ?? false)) {
-                if ($previousBrand !== '') {
-                    $intent['search_query'] = trim(preg_replace('/\b'.preg_quote($previousBrand, '/').'\b/iu', '', $intent['search_query']) ?? $intent['search_query']);
+            if ($intent['brand'] !== $previousBrand || ($intent['clear_brand'] ?? false) || isset($intent['other_than_brand'])) {
+                if (($intent['product_mentions'] ?? []) !== []) {
+                    $intent['search_query'] = $sections[$index]['constraints']['search_query'] ?? $intent['search_query'];
+                    $intent['product_mentions'] = [];
+                    $intent['intent'] = 'discovery';
+                    unset($intent['catalog_label']);
+                }
+                $replacedBrand = $previousBrand !== '' ? $previousBrand : ($intent['other_than_brand'] ?? '');
+                if ($replacedBrand !== '') {
+                    $intent['search_query'] = trim(preg_replace('/\b'.preg_quote($replacedBrand, '/').'\b/iu', '', $intent['search_query']) ?? $intent['search_query']);
                 }
                 if ($intent['clear_brand'] ?? false) {
                     $intent['brand'] = '';
@@ -216,18 +224,29 @@ class ChatbotCompoundRequest
     public function bounded(array $parts): array
     {
         return array_map(function (array $part): array {
-            unset($part['clear_price'], $part['clear_brand'], $part['operation'], $part['constraint_updates']);
+            unset($part['clear_price'], $part['clear_brand'], $part['operation'], $part['constraint_updates'], $part['section_index']);
             $price = app(ChatbotPriceIntent::class)->resolve($part['search_query'], $part);
 
             return [...$part, ...$this->priceFields($price), 'search_query' => mb_substr($price['query'], 0, 250)];
         }, array_slice($parts, 0, 2));
     }
 
-    /** @param list<array<string, mixed>> $parts
+    /** @param array<int, array<string, mixed>> $parts
      * @return list<int> */
     private function matching(string $query, array $parts): array
     {
+        $ordinal = $this->sectionOrdinal($query);
+        if ($ordinal !== null && isset($parts[$ordinal])) {
+            return [$ordinal];
+        }
         $catalog = app(CatalogSearchIntent::class);
+        $named = array_keys(array_filter($parts, fn (array $part): bool => array_any(
+            [...($part['product_mentions'] ?? []), $part['catalog_label'] ?? ''],
+            fn (string $name): bool => $name !== '' && preg_match('/(?<![\p{L}\p{N}])'.preg_quote($name, '/').'(?![\p{L}\p{N}])/iu', $query) === 1,
+        )));
+        if ($named !== []) {
+            return $named;
+        }
         $requested = $catalog->knownStockScope($query);
         $category = $requested['category'] ?? $catalog->resolve($query)['category'] ?? null;
         $subtype = $requested['query'] ?? '';
@@ -241,6 +260,13 @@ class ChatbotCompoundRequest
         }
 
         return $matches;
+    }
+
+    private function sectionOrdinal(string $query): ?int
+    {
+        return preg_match('/\b(first|second) (?:section|search|group)\b|^(first|second)$/iu', $query, $ordinal)
+            ? (mb_strtolower($ordinal[2] ?? $ordinal[1]) === 'first' ? 0 : 1)
+            : null;
     }
 
     private function mentionedBrand(string $query): string

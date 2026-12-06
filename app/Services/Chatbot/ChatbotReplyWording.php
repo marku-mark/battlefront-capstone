@@ -94,7 +94,8 @@ class ChatbotReplyWording
 
             return ['budget' => '', 'use_case' => '', 'updates' => $updates];
         }
-        $question = preg_replace('/^(?:actually|make it)\s*,?\s+/u', '', $question) ?? $question;
+        $question = preg_replace('/^(?:actually|make it|what about)\s*,?\s+/u', '', $question) ?? $question;
+        $question = preg_replace('/(\d(?:\s*k)?(?:\s+pesos?)?)\s+only$/u', '$1', $question) ?? $question;
         $updates = [];
         $budgetPrefix = '/^(?:(?:my|the|ang)\s+)?budget(?:\s+(?:is|of|ay)|\s*:)(?=\s*\S)\s*/u';
         if (preg_match($budgetPrefix, $question)) {

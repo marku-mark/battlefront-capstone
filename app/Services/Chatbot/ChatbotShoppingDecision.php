@@ -99,7 +99,7 @@ class ChatbotShoppingDecision
             return 'recommend';
         }
 
-        return 'unspecified';
+        return ($inherited['shopping_goal'] ?? '') === 'browse' ? 'browse' : 'unspecified';
     }
 
     /** @param array<string, mixed> $intent */

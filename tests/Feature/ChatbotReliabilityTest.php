@@ -90,7 +90,8 @@ test('provider outage returns catalog price and preserves demo notice', function
         ->assertJsonPath('source', 'fallback')
         ->assertJsonPath('presentation.products.0.notice', $notice);
     $message = $response->json('message');
-    expect($message)->toContain('Product name: '.$name, 'Price: PHP 1,000.00', 'Availability: Stock is unconfirmed', 'Link: View Product');
+    expect($message)->toContain('Product name: '.$name, 'Price: PHP 1,000.00', 'Availability: Stock is unconfirmed', 'Link: Product page unavailable')
+        ->not->toContain('/products/');
     if ($notice !== null) {
         expect(substr_count($message, $notice))->toBe(1);
     }

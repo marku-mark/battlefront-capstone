@@ -471,6 +471,26 @@ test('product cards keep the four labeled fields together before the demo notice
     const card = descriptor.template.content.match(/v-for="product in section.products"[\s\S]*?{{ product.notice }}/)?.[0];
     assert.ok(card);
     assert.match(card, /product\.labels\?\.name[\s\S]*product\.labels\?\.price[\s\S]*product\.labels\?\.stock[\s\S]*Link:<\/strong>[\s\S]*ProductCatalogController\.show\.url\(product\.id\)[\s\S]*product\.labels\?\.view[\s\S]*v-if="product.notice"/);
+    assert.match(card, /<Link\s+v-if="product\.link_available !== false"[\s\S]*<\/Link><template v-else>/);
+    const restored = safePresentation({ intro: 'No stock.', products: [{ id: 7, name: 'Atlas Monitor', stock: 'Out of stock', link_available: false }] });
+    assert.equal(restored.products[0].link_available, false);
+});
+
+test('each multipart section exposes its own catalog destination', () => {
+    const section = {
+        intro: 'Here are matching monitors.',
+        products: [{ id: 7, name: 'Atlas Monitor', stock: 'In stock', price: 2500 }],
+        actions: [
+            { kind: 'product', id: 7, label: 'Atlas Monitor' },
+            { kind: 'catalog', query: 'monitor', label: 'Browse matching products' },
+        ],
+    };
+    const context = {};
+    runInNewContext(functionSource('messageParagraphs') + '; ' + functionSource('remainingActions') + '; this.remaining = remainingActions;', context);
+    const actions = context.remaining({ presentation: section }, true);
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0].query, 'monitor');
+    assert.match(descriptor.template.content, /remainingActions\(\{ \.\.\.message, presentation: section \}/);
 });
 
 test("timeout preserves question and rejects a late response", async () => {

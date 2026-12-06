@@ -46,10 +46,11 @@ class ChatbotPresentation
                 && preg_match('/^\s*any brand[.!?]?\s*$/iu', app(ChatbotLanguage::class)->canonical($question)) === 1;
             $presentation['intro'] = $brandCleared ? $this->catalogOpening($language, anyBrand: true)
                 : (trim($intro) !== '' ? trim($intro) : $this->catalogOpening($language));
-            if (isset($context['shopping_outcome']) && ($result['source'] ?? 'fallback') === 'fallback'
-                && ($constraints['price']['sort'] ?? null) === null) {
-                $presentation['intro'] = preg_replace('/, ordered by relevance, with main products first(?=[.!?])/iu', '', $presentation['intro'])
-                    ?? $presentation['intro'];
+            if (($result['source'] ?? 'fallback') === 'fallback' && ($constraints['price']['sort'] ?? null) === null) {
+                $rankingIntro = app(ChatbotLocalizedResponse::class)->text('Here are the matching available catalog products, ordered by relevance, with main products first.', $language);
+                if (str_starts_with($presentation['intro'], $rankingIntro)) {
+                    $presentation['intro'] = $this->catalogOpening($language).substr($presentation['intro'], strlen($rankingIntro));
+                }
             }
             if (($result['source'] ?? 'fallback') === 'fallback' && ($constraints['use_case'] ?? '') !== ''
                 && ($refinement !== null || $wording->shoppingRequest($question) !== null)) {
@@ -59,6 +60,7 @@ class ChatbotPresentation
             $presentation['products'] = array_map(function (array $product) use ($language): array {
                 $quantity = $product['inventory']['quantity'] ?? null;
                 $service = ($product['category'] ?? null) === 'Service';
+                $linkAvailable = $this->productPageAvailable($product);
                 $status = match ($product['inventory']['status'] ?? null) {
                     'in_stock' => $service ? 'Available at Sagay' : 'In stock at Sagay',
                     'low_stock' => $service ? 'Available at Sagay' : 'Low stock at Sagay',
@@ -81,11 +83,12 @@ class ChatbotPresentation
                     'price' => $product['discount_price'] ?? $product['price'] ?? null,
                     'unavailable_price' => $this->unavailablePrice($language),
                     'stock' => $stock,
+                    'link_available' => $linkAvailable,
                     'labels' => match ($language) {
-                        'tl' => ['name' => 'Pangalan ng produkto', 'price' => 'Presyo', 'stock' => 'Katayuan ng stock', 'view' => 'Tingnan ang produkto'],
-                        'ceb' => ['name' => 'Ngalan sa produkto', 'price' => 'Presyo', 'stock' => 'Kahimtang sa stock', 'view' => 'Tan-awa ang produkto'],
-                        'hil' => ['name' => 'Ngalan sang produkto', 'price' => 'Presyo', 'stock' => 'Kahimtangan sang stock', 'view' => 'Tan-awa ang produkto'],
-                        default => ['name' => 'Product name', 'price' => 'Price', 'stock' => 'Availability', 'view' => 'View Product'],
+                        'tl' => ['name' => 'Pangalan ng produkto', 'price' => 'Presyo', 'stock' => 'Katayuan ng stock', 'view' => $linkAvailable ? 'Tingnan ang produkto' : 'Hindi available ang pahina ng produkto'],
+                        'ceb' => ['name' => 'Ngalan sa produkto', 'price' => 'Presyo', 'stock' => 'Kahimtang sa stock', 'view' => $linkAvailable ? 'Tan-awa ang produkto' : 'Dili available ang pahina sa produkto'],
+                        'hil' => ['name' => 'Ngalan sang produkto', 'price' => 'Presyo', 'stock' => 'Kahimtangan sang stock', 'view' => $linkAvailable ? 'Tan-awa ang produkto' : 'Indi available ang pahina sang produkto'],
+                        default => ['name' => 'Product name', 'price' => 'Price', 'stock' => 'Availability', 'view' => $linkAvailable ? 'View Product' : 'Product page unavailable'],
                     },
                     'notice' => $product['demo_notice'] ?? null,
                 ];
@@ -110,7 +113,7 @@ class ChatbotPresentation
         }
         if (! $presentation['clarification'] && ($context['products'] ?? []) !== []) {
             foreach (array_slice($context['products'] ?? [], 0, 6) as $product) {
-                if (isset($product['id'])) {
+                if (isset($product['id']) && $this->productPageAvailable($product)) {
                     $presentation['actions'][] = ['kind' => 'product', 'id' => $product['id'], 'label' => $product['name'], 'view_label' => $this->label('product', $language)];
                 }
             }
@@ -171,13 +174,19 @@ class ChatbotPresentation
             if ($budgetRecovery && (isset($filters['price']['minimum']) || isset($filters['price']['maximum']))) {
                 $presentation['choices'][] = ['label' => app(ChatbotLocalizedResponse::class)->text('Any price', $language), 'question' => app(ChatbotLocalizedResponse::class)->text('Any price', $language)];
             }
-            if (array_key_exists('recovery_options', $context)) {
+            if (array_key_exists('recovery_options', $context) && ($filters['branch'] ?? '') !== '') {
                 $presentation['actions'][] = ['kind' => 'branches', 'label' => $this->label('branches', $language)];
             }
         }
         $presentation['facts'] = array_values(array_filter($presentation['facts'], fn (array $fact): bool => ! str_contains($result['message'], $fact['value'])));
 
         return $presentation;
+    }
+
+    /** @param array<string, mixed> $product */
+    private function productPageAvailable(array $product): bool
+    {
+        return in_array($product['inventory']['status'] ?? null, ['in_stock', 'low_stock'], true);
     }
 
     /** @param list<array<string, mixed>> $products */
@@ -335,10 +344,19 @@ class ChatbotPresentation
             $presentation['sections'] = array_map(fn (array $section): array => $this->finalize($section, $language), $presentation['sections']);
         }
 
-        $presentation['actions'] = array_values(collect($presentation['actions'] ?? [])->unique(
-            fn (array $action): array => [$action['kind'], $action['id'] ?? null, $action['query'] ?? ''],
-            strict: true,
-        )->all());
+        $presentation['actions'] = collect($presentation['actions'] ?? [])->unique($this->actionDestination(...))->values()->all();
+        $seenActions = array_fill_keys(array_map($this->actionDestination(...), $presentation['actions']), true);
+        foreach ($presentation['sections'] ?? [] as $index => $section) {
+            $actions = [];
+            foreach ($section['actions'] as $action) {
+                $destination = $this->actionDestination($action);
+                if (! isset($seenActions[$destination])) {
+                    $actions[] = $action;
+                    $seenActions[$destination] = true;
+                }
+            }
+            $presentation['sections'][$index]['actions'] = $actions;
+        }
 
         if (($presentation['follow_up'] ?? '') !== '') {
             $intros = [$presentation['intro'], ...array_column($presentation['sections'] ?? [], 'intro')];
@@ -354,6 +372,16 @@ class ChatbotPresentation
         }
 
         return $presentation;
+    }
+
+    /** @param array<string, mixed> $action */
+    private function actionDestination(array $action): string
+    {
+        return match ($action['kind']) {
+            'catalog' => 'catalog:'.($action['query'] ?? ''),
+            'product' => 'product:'.($action['id'] ?? ''),
+            default => $action['kind'],
+        };
     }
 
     /** @param list<array<string, mixed>> $products */
@@ -552,7 +580,7 @@ class ChatbotPresentation
                 return $product['labels']['name'].': '.$product['name']."\n"
                     .$product['labels']['price'].': '.$price."\n"
                     .$product['labels']['stock'].': '.$product['stock']."\n"
-                    .'Link: '.$product['labels']['view'].' '.route('products.show', $product['id'], absolute: false)
+                    .'Link: '.$product['labels']['view'].(($product['link_available'] ?? true) ? ' '.route('products.show', $product['id'], absolute: false) : '')
                     .(! empty($product['notice']) ? "\n".$product['notice'] : '');
             }, $section['products'] ?? []);
 

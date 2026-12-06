@@ -131,9 +131,9 @@ class ModelLedChatbot
                     'brand' => $standaloneBrand ?? '', 'capacity' => '', 'branch' => '', 'use_case' => '', 'product_mentions' => [], 'constraint_updates' => [],
                     'minimum_php' => null, 'maximum_php' => null, 'excluded_brands' => [], 'price_scope' => 'catalog', 'position' => 0, 'sort' => 'relevance'];
             }
-            if (config('ai_integration.multipart') && ! ($intent['parts_overflow'] ?? false)) {
+            if (config('ai_integration.multipart')) {
                 $parts = $compound['parts'] ?? app(ChatbotMultipartResponse::class)->categoryList($message);
-                if ($parts !== [] && count($parts) >= count($intent['parts'] ?? [])) {
+                if (count($parts) >= 2) {
                     $intent = [...($intent ?? []), 'parts' => array_slice($parts, 0, 2), 'parts_overflow' => count($parts) > 2];
                 }
             }

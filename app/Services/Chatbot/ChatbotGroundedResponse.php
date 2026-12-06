@@ -203,8 +203,9 @@ class ChatbotGroundedResponse
     }
 
     /** @param array<string, mixed> $context
-     * @param array<string, mixed> $selection */
-    public function multipartDraft(array $context, array $selection, bool $typed = false): ?string
+     * @param array<string, mixed> $selection
+     * @return array{text: string, section_answers: array<string, string>}|null */
+    public function multipartDraft(array $context, array $selection, bool $typed = false): ?array
     {
         $answers = $selection['answers'] ?? null;
         $parts = $context['parts'] ?? [];
@@ -213,6 +214,7 @@ class ChatbotGroundedResponse
             return null;
         }
         $sections = [];
+        $sectionAnswers = [];
         foreach ($parts as $index => $part) {
             $answer = $answers[$index];
             if (! is_array($answer) || count($answer) !== ($typed ? 4 : 3) || ($answer['part_id'] ?? null) !== $part['id']
@@ -240,9 +242,10 @@ class ChatbotGroundedResponse
                 return null;
             }
             $sections[] = ($part['heading'] ?? app(ChatbotMultipartResponse::class)->heading($part['intent'])).":\n\n".$text;
+            $sectionAnswers[$part['id']] = $text;
         }
 
-        return implode("\n\n", $sections);
+        return ['text' => implode("\n\n", $sections), 'section_answers' => $sectionAnswers];
     }
 
     /** @param array<string, string> $evidence

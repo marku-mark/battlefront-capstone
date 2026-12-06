@@ -286,8 +286,8 @@ function messageParagraphs(message, sectionOnly = false) {
     }));
 }
 
-function remainingActions(message) {
-    const placed = messageParagraphs(message).flatMap((paragraph) => paragraph.actions);
+function remainingActions(message, sectionOnly = false) {
+    const placed = messageParagraphs(message, sectionOnly).flatMap((paragraph) => paragraph.actions);
     return (message.presentation?.actions ?? []).filter((action) => !placed.includes(action)
         && !(action.kind === 'catalog' && message.presentation.query && action.query === message.presentation.query)
         && !(action.kind === 'product' && message.presentation?.products?.some((product) => product.id === action.id)));
@@ -641,9 +641,10 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
                                             </p>
                                             <p><strong>{{ product.labels?.stock ?? 'Availability' }}:</strong> {{ product.stock }}</p>
                                             <span><strong>Link:</strong> <Link
+                                                v-if="product.link_available !== false"
                                                 :href="ProductCatalogController.show.url(product.id)"
                                                 class="text-primary-ink focus-visible:ring-ring underline focus-visible:ring-2"
-                                            >{{ product.labels?.view ?? 'View Product' }}</Link></span>
+                                            >{{ product.labels?.view ?? 'View Product' }}</Link><template v-else>{{ product.labels?.view ?? 'Product page unavailable' }}</template></span>
                                             <p
                                                 v-if="product.notice"
                                                 class="text-muted-foreground"
@@ -668,26 +669,22 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
                                                 These follow-ups are unavailable. Please ask your question again.
                                             </p>
                                         </template>
-                                    </template>
-                                    <template v-if="message.presentation">
                                         <Link
-                                            v-if="message.presentation.query"
+                                            v-if="section?.query"
                                             :href="
                                                 ProductCatalogController.index.url(
                                                     {
                                                         query: {
-                                                            q: message
-                                                                .presentation
-                                                                .query,
+                                                            q: section.query,
                                                         },
                                                     },
                                                 )
                                             "
                                             class="text-primary-ink focus-visible:ring-ring underline focus-visible:ring-2"
-                                            >{{ message.presentation.browse_label || 'Browse matching products' }}</Link
+                                            >{{ section.browse_label || 'Browse matching products' }}</Link
                                         >
                                         <template
-                                            v-for="(action, index) in remainingActions(message)"
+                                            v-for="(action, index) in remainingActions({ ...message, presentation: section }, Boolean(message.presentation?.sections))"
                                             :key="`action-${index}`"
                                         >
                                                 <Link

@@ -194,7 +194,7 @@ class ChatbotAiAdapter
     }
 
     /** @param array<string, mixed> $context
-     * @return array{successful: bool, text: ?string, failure: ?string}
+     * @return array{successful: bool, text: ?string, failure: ?string, section_answers?: array<string, string>}
      */
     public function grounded(string $message, array $context, string $language = 'en', bool $scopeChecked = false): array
     {
@@ -283,6 +283,7 @@ class ChatbotAiAdapter
                     : null;
             }
             $multipart = isset($context['parts']);
+            $multipartDraft = null;
             $natural = $draft !== null && (array_key_exists('answer', $draft) || $multipart);
             $claimFailure = $typed && ! $multipart
                 ? ($draft === null || count($draft) !== 3 ? 'invalid_shape' : $renderer->typedClaimFailure($draft, $facts['typed_facts']))
@@ -293,9 +294,12 @@ class ChatbotAiAdapter
                 $trace->typedClaimFailure = $claimFailure;
                 $text = null;
             } else {
+                if ($multipart && $draft !== null) {
+                    $multipartDraft = $renderer->multipartDraft($context, $draft, $typed);
+                }
                 $text = match (true) {
                     $draft === null => null,
-                    $multipart => $renderer->multipartDraft($context, $draft, $typed),
+                    $multipart => $multipartDraft['text'] ?? null,
                     $natural => $renderer->draft($evidence, array_diff_key($draft, $typed ? ['claims' => true] : []), $intent),
                     default => $renderer->render($renderer->evidence($context), $draft),
                 };
@@ -345,7 +349,9 @@ class ChatbotAiAdapter
             $this->logAttempt($started, $responseTimeout);
             $budget->recordSuccess();
 
-            return ['successful' => true, 'text' => $text, 'failure' => null];
+            return ['successful' => true, 'text' => $text, 'failure' => null, ...($multipartDraft === null ? [] : [
+                'section_answers' => $multipartDraft['section_answers'],
+            ])];
         } catch (Throwable $exception) {
             $details = $this->failureDetails($exception);
             $budget->recordFailure();

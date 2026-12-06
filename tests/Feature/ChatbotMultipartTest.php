@@ -327,6 +327,33 @@ test('reviewed multipart fields are not duplicated beside authoritative product 
     Http::assertNothingSent();
 })->with([true, false]);
 
+test('reviewed answers stay with their own product even when two headings match', function () {
+    config(['ai_integration.gemini.max_calls' => 3]);
+    $ram = Product::factory()->available()->for(Category::factory()->create(['name' => 'RAM']))->create(['name' => 'Atlas RAM']);
+    $ssd = Product::factory()->available()->for(Category::factory()->create(['name' => 'Storage']))->create(['name' => 'Atlas SSD']);
+    $parts = [
+        multipartIntent(['intent' => 'discovery', 'category_key' => 'memory', 'search_query' => 'RAM', 'product_mentions' => [], 'attributes' => [], 'catalog_label' => 'Options']),
+        multipartIntent(['intent' => 'discovery', 'search_query' => 'SSD', 'product_mentions' => [], 'attributes' => [], 'catalog_label' => 'Options']),
+    ];
+    ChatbotMultipartAnswerAgent::fake([['answers' => [
+        ['part_id' => 'a', 'answer' => 'Here are your memory options.', 'evidence_ids' => ['a:product:'.$ram->id]],
+        ['part_id' => 'b', 'answer' => 'Here are your storage options.', 'evidence_ids' => ['b:product:'.$ssd->id]],
+    ]]])->preventStrayPrompts();
+    ChatbotValidationAgent::fake([['verdict' => 'approve', 'reason' => 'none']])->preventStrayPrompts();
+    app(ChatbotProviderBudget::class)->reset();
+
+    $reply = app(ChatbotMultipartResponse::class)->respond($parts, false, [], null, 'en');
+
+    expect($reply['source'])->toBe('gemini');
+    expect(array_column($reply['presentation']['sections'], 'intro'))->toBe([
+        'Here are your memory options.',
+        'Here are your storage options.',
+    ]);
+    expect(array_map(fn (array $section): int => $section['products'][0]['id'], $reply['presentation']['sections']))
+        ->toBe([$ram->id, $ssd->id]);
+    Http::assertNothingSent();
+});
+
 test('verified empty sections can receive reviewed model explanations without fabricated cards', function () {
     config(['ai_integration.gemini.max_calls' => 3]);
     $part = multipartIntent(['category_key' => 'motherboard', 'search_query' => 'motherboard', 'product_mentions' => [], 'intent' => 'discovery']);
@@ -526,5 +553,6 @@ test('mixed support sections retain their navigation action beside catalog brows
     $response->assertOk();
     expect(array_column($response->json('presentation.actions'), 'kind'))->toBe(['catalog', 'branches']);
     expect($response->json('presentation.sections.0.products.0.name'))->toBe('Example RAM');
+    expect(array_column($response->json('presentation.sections.1.actions'), 'kind'))->not->toContain('branches');
     Http::assertNothingSent();
 });
