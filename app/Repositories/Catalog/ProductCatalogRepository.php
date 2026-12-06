@@ -139,14 +139,20 @@ class ProductCatalogRepository
         $minimumInclusive = $constraints['minimum_inclusive'] ?? true;
         $maximumInclusive = $constraints['maximum_inclusive'] ?? true;
         $categoryId = $constraints['catalog_category_id'] ?? null;
-        $intent = $stockScope ?? app(CatalogSearchIntent::class)->resolve($search);
+        $intent = $stockScope ?? app(CatalogSearchIntent::class)->resolve($search, chatbot: true);
         if ($categoryId !== null && $intent === null) {
             $search = '';
         }
-        $computerType = null;
-        if (($intent['category'] ?? null) === 'Laptops & Desktops' && preg_match('/^(laptop|desktop)(?:\s|$)/u', $intent['query'], $subtype)) {
-            $computerType = $subtype[1];
-            $intent['query'] = trim(substr($intent['query'], strlen($computerType)));
+        $device = null;
+        if ($intent !== null) {
+            $catalogIntent = app(CatalogSearchIntent::class);
+            $term = ($intent['category'] === 'Networking' && preg_match('/\b(?:wi[ -]?fi|wireless)\s+(?:adapter|dongle)\b/iu', $stockScope['label'] ?? $search))
+                ? 'wifi adapter'
+                : (preg_match('/^(all in one pc|mini pc|system unit|desktop|laptop|aio|liquid|surveillance hdd|card(?! reader))(?:\s|$)/u', $intent['query'], $subtype) ? $subtype[1] : '');
+            $device = $catalogIntent->chatbotDevicePatterns($intent['category'], $term);
+            if ($device !== null) {
+                $intent['query'] = trim(substr($intent['query'], strlen($term === 'wifi adapter' ? 'adapter' : $term)));
+            }
         }
         $query = $this->catalogQuery(['q' => $search, 'category_id' => $categoryId], $intent, $useProvider, chatbot: true, providerResult: $providerResult)->customerAvailable()
             ->with('inventory:id,product_id,quantity,reorder_level');
@@ -158,13 +164,15 @@ class ProductCatalogRepository
                 }
             }
         }
-        if ($computerType !== null) {
-            $patterns = $computerType === 'laptop' ? ['%laptop%', '%notebook%', '%macbook%'] : ['%desktop%', '%system unit%', '%pc%', '%cpu%'];
-            $query->where(function (Builder $computer) use ($patterns): void {
-                foreach ($patterns as $pattern) {
-                    $computer->orWhereRaw('LOWER(products.name) LIKE ?', [$pattern]);
+        if ($device !== null) {
+            $query->where(function (Builder $candidate) use ($device): void {
+                foreach ($device['include'] as $pattern) {
+                    $candidate->orWhereRaw('LOWER(products.name) LIKE ?', [$pattern]);
                 }
             });
+            foreach ($device['exclude'] as $pattern) {
+                $query->whereRaw('LOWER(products.name) NOT LIKE ?', [$pattern]);
+            }
         }
         $ranking = app(ChatbotProductRanking::class);
         $accessory = ($constraints['product_role'] ?? null) === 'accessory' || $ranking->accessoryRequest($search);
@@ -175,9 +183,9 @@ class ProductCatalogRepository
             ->where(fn (Builder $product): Builder => $product->whereNull('image_path')->orWhere('image_path', 'not like', 'images/demo-products/%'));
         if ($intent !== null) {
             $peripheral = app(CatalogSearchIntent::class)->chatbotPeripheralNameFilters($intent['category'], $intent['query']);
-            if ($peripheral === null) {
+            if ($peripheral === null && $device === null) {
                 $this->prioritizePrimaryProducts($query, $intent, onlyPrimary: true);
-            } else {
+            } elseif ($peripheral !== null) {
                 $query->where(function (Builder $subtype) use ($peripheral): void {
                     foreach ($peripheral['include'] as $pattern) {
                         $subtype->orWhereRaw('LOWER(products.name) LIKE ?', [$pattern]);
@@ -187,7 +195,7 @@ class ProductCatalogRepository
                     $query->whereRaw('LOWER(products.name) NOT LIKE ?', [$pattern]);
                 }
             }
-            if (! $accessory && isset(ChatbotProductRanking::FAMILIES[$intent['category']])) {
+            if ($device === null && ! $accessory && isset(ChatbotProductRanking::FAMILIES[$intent['category']])) {
                 $query->whereRaw(new Expression($ranking->primarySql()));
             }
         }
@@ -258,7 +266,11 @@ class ProductCatalogRepository
      */
     public function chatbotSemanticMatches(array $ids, ?string $search = null): EloquentCollection
     {
-        $intent = $search === null ? null : app(CatalogSearchIntent::class)->resolve($search);
+        $intent = $search === null ? null : app(CatalogSearchIntent::class)->resolve($search, chatbot: true);
+        if ($search !== null && preg_match('/^system unit(?:\s|$)/u', $intent['query'] ?? '') === 1) {
+            return $this->chatbotCandidates($search, ids: array_slice($ids, 0, 20))
+                ->sortBy(fn (Product $product): int => (int) array_search($product->id, $ids, true))->values();
+        }
         $query = $this->catalogQuery($search === null ? [] : ['q' => $search], $intent, useProvider: false, chatbot: true)
             ->customerAvailable()->whereIn('products.id', array_slice($ids, 0, 20))
             ->with('inventory:id,product_id,quantity,reorder_level');

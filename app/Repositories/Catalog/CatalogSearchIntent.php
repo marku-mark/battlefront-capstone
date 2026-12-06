@@ -6,9 +6,11 @@ use Illuminate\Support\Str;
 
 class CatalogSearchIntent
 {
+    private const SYSTEM_UNIT_ALIASES = ['system unit', 'system units', 'desktop system unit'];
+
     /** @var array<string, list<string>> */
     private const CATEGORIES = [
-        'Processor' => ['cpu', 'cpus', 'processor', 'processors', 'central processing unit'],
+        'Processor' => ['cpu', 'cpus', 'processor', 'processors', 'cpu chip', 'cpu chips', 'processor chip', 'processor chips', 'central processing unit'],
         'RAM' => ['ram', 'memory', 'computer ram', 'computer memory', 'system memory', 'random access memory', 'dram', 'memory module', 'memory modules'],
         'Motherboard' => ['motherboard', 'motherboards', 'mobo', 'mainboard', 'main board', 'system board', 'mother board'],
         'Graphics Card' => ['gpu', 'gpus', 'graphics card', 'graphics cards', 'video card', 'video cards', 'videocard', 'graphics processing unit', 'graphic card'],
@@ -39,13 +41,14 @@ class CatalogSearchIntent
 
     /** @var array<string, array<string, string>> */
     private const SPECIFIC_PARTS = [
-        'Storage' => ['ssd' => 'ssd', 'ssds' => 'ssd', 'solid state drive' => 'ssd', 'solid state drives' => 'ssd', 'solid-state drive' => 'ssd', 'hdd' => 'hdd', 'hdds' => 'hdd', 'hard drive' => 'hdd', 'hard drives' => 'hdd', 'hard disk' => 'hdd', 'hard disk drive' => 'hdd', 'hard disk drives' => 'hdd', 'nvme' => 'nvme', 'flash drive' => 'flash', 'flashdrive' => 'flash', 'usb drive' => 'flash', 'thumb drive' => 'flash', 'pen drive' => 'flash', 'pendrive' => 'flash', 'memory card' => 'card', 'card reader' => 'card reader', 'sd card' => 'card', 'external enclosure' => 'enclosure', 'ssd enclosure' => 'enclosure', 'case for ssd' => 'enclosure', 'case for hard drive' => 'external case'],
+        'Storage' => ['ssd' => 'ssd', 'ssds' => 'ssd', 'solid state drive' => 'ssd', 'solid state drives' => 'ssd', 'solid-state drive' => 'ssd', 'hdd' => 'hdd', 'hdds' => 'hdd', 'hard drive' => 'hdd', 'hard drives' => 'hdd', 'surveillance hard drive' => 'surveillance hdd', 'surveillance hdd' => 'surveillance hdd', 'hard disk' => 'hdd', 'hard disk drive' => 'hdd', 'hard disk drives' => 'hdd', 'nvme' => 'nvme', 'flash drive' => 'flash', 'flashdrive' => 'flash', 'usb drive' => 'flash', 'thumb drive' => 'flash', 'pen drive' => 'flash', 'pendrive' => 'flash', 'memory card' => 'card', 'memory cards' => 'card', 'sd cards' => 'card', 'card reader' => 'card reader', 'sd card' => 'card', 'external enclosure' => 'enclosure', 'ssd enclosure' => 'enclosure', 'case for ssd' => 'enclosure', 'case for hard drive' => 'external case'],
         'RAM' => ['sodimm' => 'sodimm', 'so dimm' => 'sodimm', 'laptop ram' => 'laptop', 'ram laptop' => 'laptop', 'laptop memory' => 'laptop', 'notebook ram' => 'laptop', 'ddr3' => 'ddr3', 'ddr4' => 'ddr4', 'ddr5' => 'ddr5'],
         'Peripherals' => ['keyboard' => 'keyboard', 'keyboards' => 'keyboard', 'mouse' => 'mouse', 'mice' => 'mouse', 'webcam' => 'web camera', 'web camera' => 'web camera', 'wireless keyboard' => 'wireless keyboard', 'wireless mouse' => 'wireless mouse', 'mechanical keyboard' => 'mechanical keyboard', 'keyboard and mouse' => 'keyboard mouse', 'mouse pad' => 'mousepad', 'mousepad' => 'mousepad', 'numeric keypad' => 'keypad'],
-        'Cooling Components' => ['fan' => 'fan', 'aio' => 'aio', 'liquid cooler' => 'liquid'],
+        'Cooling Components' => ['fan' => 'fan', 'aio' => 'aio', 'aio cooler' => 'aio', 'liquid cpu cooler' => 'aio', 'liquid cooler' => 'liquid'],
         'Networking' => ['wifi' => 'wifi', 'wi fi' => 'wifi', 'router' => 'router', 'routers' => 'router', 'network switch' => 'switch', 'switch hub' => 'switch', 'wifi adapter' => 'adapter', 'wi fi adapter' => 'adapter', 'wireless adapter' => 'adapter', 'access point' => 'access point', 'range extender' => 'extender', 'wifi extender' => 'extender', 'wireless repeater' => 'repeater', 'modem' => 'modem', 'media converter' => 'media converter', 'fiber optic' => 'fiber'],
         'Audio Equipment' => ['headset' => 'headset', 'headphones' => 'headphone', 'speaker' => 'speaker', 'microphone' => 'microphone'],
-        'Laptops & Desktops' => ['laptop' => 'laptop', 'desktop' => 'desktop'],
+        'Laptops & Desktops' => ['laptop' => 'laptop', 'desktop' => 'desktop', 'system unit' => 'desktop', 'system units' => 'desktop',
+            'desktop system unit' => 'desktop', 'mini pc' => 'mini pc', 'all-in-one pc' => 'all in one pc', 'all-in-one computer' => 'all in one pc'],
         'Monitor' => ['tv' => 'tv', 'television' => 'tv', 'smart tv' => 'tv', 'tv bracket' => 'bracket', 'tv wall mount' => 'mount'],
         'CCTV & Security' => ['nvr' => 'nvr', 'network video recorder' => 'nvr', 'dvr' => 'dvr', 'digital video recorder' => 'dvr', 'video balun' => 'balun', 'cctv cable' => 'cable'],
         'Power Accessories' => ['ups' => 'ups', 'uninterruptible power supply' => 'ups', 'battery backup' => 'ups', 'ups battery' => 'battery ups', 'battery for ups' => 'battery ups', 'avr' => 'avr', 'automatic voltage regulator' => 'avr', 'surge protector' => 'surge', 'power strip' => 'extension', 'extension cord' => 'extension', 'charger' => 'charger', 'chargers' => 'charger', 'laptop charger' => 'charger', 'charger for laptop' => 'charger', 'notebook power adapter' => 'notebook power adapter'],
@@ -99,7 +102,7 @@ class CatalogSearchIntent
     }
 
     /** @return array{category: string, query: string}|null */
-    public function resolve(string $query): ?array
+    public function resolve(string $query, bool $chatbot = false): ?array
     {
         if ($this->quotedSearch($query) !== null) {
             return null;
@@ -122,6 +125,11 @@ class CatalogSearchIntent
         foreach (self::SPECIFIC_PARTS as $category => $terms) {
             foreach ($terms as $term => $replacement) {
                 $aliases[$this->normalize($term)] = ['category' => $category, 'query' => $replacement];
+            }
+        }
+        if ($chatbot) {
+            foreach (self::SYSTEM_UNIT_ALIASES as $term) {
+                $aliases[$term] = ['category' => 'Laptops & Desktops', 'query' => 'system unit'];
             }
         }
         uksort($aliases, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
@@ -213,6 +221,29 @@ class CatalogSearchIntent
     }
 
     /** @return array{include: list<string>, exclude: list<string>}|null */
+    public function chatbotDevicePatterns(string $category, string $type): ?array
+    {
+        $desktopAccessories = ['%laptop%', '%notebook%', '%macbook%', '%charger%', '%adapter%', '% stand%', '%keyboard%', '%sleeve%', '% bundle%'];
+
+        return match ([$category, $type]) {
+            ['Laptops & Desktops', 'laptop'] => ['include' => ['%laptop%', '%notebook%', '%macbook%'], 'exclude' => []],
+            ['Laptops & Desktops', 'desktop'] => ['include' => ['desktop%', '% system unit%', 'system unit%', 'mini pc%', 'cpu surplus%', 'surplus cpu%', 'all-in-one pc%', 'all in one pc%'], 'exclude' => $desktopAccessories],
+            ['Laptops & Desktops', 'system unit'] => ['include' => ['% system unit%', 'system unit%', 'cpu surplus%', 'surplus cpu%', 'desktop%'],
+                'exclude' => [...$desktopAccessories, '%mini pc%', '%mini-pc%', '%all-in-one%', '%all in one%', '% package%']],
+            ['Laptops & Desktops', 'mini pc'] => ['include' => ['mini pc%', 'mini-pc%'], 'exclude' => $desktopAccessories],
+            ['Laptops & Desktops', 'all in one pc'] => ['include' => ['all-in-one pc%', 'all in one pc%', 'all-in-one computer%'], 'exclude' => $desktopAccessories],
+            ['Cooling Components', 'aio'], ['Cooling Components', 'liquid'] => ['include' => ['%aio%', '%water-cooling%', '%water cooling%', '%liquid cooler%'], 'exclude' => ['%thermal paste%', '%bracket%']],
+            ['Storage', 'surveillance hdd'] => ['include' => ['%hdd%surveillance%', '%surveillance%hdd%', '%surveillance%hard drive%', '%hard drive%surveillance%'],
+                'exclude' => ['%enclosure%', '%external case%', '%adapter%', '%cable%']],
+            ['Storage', 'card'] => ['include' => ['sd card%', '% sd card%', 'memory card%', '% memory card%', '%microsd%', '%micro sd%'],
+                'exclude' => ['%card reader%', '%card adapter%', '%card case%']],
+            ['Networking', 'wifi adapter'] => ['include' => ['%wifi%adapter%', '%wi-fi%adapter%', '%wifi%dongle%', '%wi-fi%dongle%', '%wireless%dual band%adapter%', '%802.11%adapter%'],
+                'exclude' => ['%ethernet%', '%power adapter%', '%adaptor for%', '%adapter for%', '%cable for%']],
+            default => null,
+        };
+    }
+
+    /** @return array{include: list<string>, exclude: list<string>}|null */
     public function chatbotPeripheralNameFilters(string $category, string $query): ?array
     {
         if ($category !== 'Peripherals') {
@@ -241,7 +272,7 @@ class CatalogSearchIntent
     public function knownStockScope(string $text): ?array
     {
         $text = trim($text, " \t\n\r\0\x0B?.!");
-        $intent = $this->resolve($text);
+        $intent = $this->resolve($text, chatbot: true);
         if ($intent === null) {
             return null;
         }
@@ -249,6 +280,9 @@ class CatalogSearchIntent
         $category = $intent['category'];
         $normalized = ' '.$this->normalizeScopeText($text).' ';
         $specific = self::SPECIFIC_PARTS[$category] ?? [];
+        if ($category === 'Laptops & Desktops') {
+            $specific = array_replace($specific, array_fill_keys(self::SYSTEM_UNIT_ALIASES, 'system unit'));
+        }
         uksort($specific, static fn (string $first, string $second): int => strlen($second) <=> strlen($first));
         foreach ($specific as $alias => $subtype) {
             if (str_contains($normalized, ' '.$this->normalizeScopeText($alias).' ')) {

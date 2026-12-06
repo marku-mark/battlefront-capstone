@@ -197,6 +197,13 @@ class ChatbotConversation
             return $reply;
         }
         $message = $wording->withoutGreeting($message);
+        if (! $this->categorizer->isOffScopeCommand($message) && ! app(ClassifyChatbotInquiry::class)->isPrivateSupport($message)) {
+            $meaningReply = $this->respondToCatalogMeaning($message, $customer, $state, $subject, $socialLanguage);
+            if ($meaningReply !== null) {
+                return $meaningReply;
+            }
+        }
+        unset($state['catalog_meanings']);
         $repeatPattern = '/^(?:please )?(?:explain (?:that|it)(?: more)? simply|say (?:that|it) again|rephrase(?: that)?|simplify(?: that)?)[.!?]*$/iu';
         $explicitFollowUp = false;
         if (config('ai_integration.dialogue_repair')) {
@@ -707,6 +714,63 @@ class ChatbotConversation
             'context_token' => $this->tokens->encode($state, $subject),
             'presentation' => $result['presentation'],
         ];
+    }
+
+    /** @param array<string, mixed> $state
+     * @return array{message: string, source: string, context_token: string, language?: string, presentation: array<string, mixed>}|null
+     */
+    private function respondToCatalogMeaning(string $message, ?User $customer, array $state, string $subject, string $language): ?array
+    {
+        $meaning = app(ChatbotCatalogMeaning::class);
+        $multipart = app(ChatbotMultipartResponse::class);
+        $state['language'] = $language;
+        foreach ($state['catalog_meanings'] ?? [] as $section => $pending) {
+            if (($intent = $meaning->resolve($message, $pending)) === null) {
+                continue;
+            }
+            unset($state['catalog_meanings'][$section]);
+            if ($section === 'single') {
+                return $this->respondToCatalog($intent['search_query'], $customer, $state, $subject, $intent, $language);
+            }
+            app(ChatbotProviderBudget::class)->reset();
+            $result = $multipart->respond([[...$intent, 'section_index' => $section]], false, $state, $customer, $language);
+
+            return ['message' => $result['message'], 'source' => $result['source'], 'language' => $language,
+                'context_token' => $this->tokens->encode($result['state'], $subject, persist: empty($result['state']['catalog_meanings'])),
+                'presentation' => $result['presentation']];
+        }
+        unset($state['catalog_meanings']);
+        $possiblyAmbiguous = preg_match('/\b(?:cpu|cpus|aio)\b/iu', $this->language->canonical($message, preserveCpu: true));
+        if ($possiblyAmbiguous && ($pending = $meaning->pending($message)) !== null) {
+            unset($state['multipart_sections'], $state['pending_section'], $state['pending_compound'],
+                $state['pending_catalog'], $state['pending_clarification'], $state['pending'], $state['references']['product'], $state['model_constraints']);
+            $state['active'] = 'product';
+            $state['catalog_meanings'] = ['single' => $pending];
+            $text = app(ChatbotLocalizedResponse::class)->text($meaning->question($pending['type']), $language);
+
+            return ['message' => $text, 'source' => 'fallback', 'language' => $language,
+                'context_token' => $this->tokens->encode($state, $subject, persist: false),
+                'presentation' => ['intro' => $text, 'clarification' => true, 'products' => [], 'facts' => [], 'actions' => [],
+                    'choices' => $meaning->choices($pending['type'], $language)]];
+        }
+        if ($possiblyAmbiguous) {
+            $compound = app(ChatbotCompoundRequest::class)->resolve($message, $state);
+            if ($compound !== null && count($compound['parts']) === 2
+                && array_any($compound['parts'], fn (array $part): bool => $meaning->pending($part['search_query'], $part) !== null)) {
+                app(ChatbotProviderBudget::class)->reset();
+                $result = $multipart->respond($compound['parts'], false, $compound['state'], $customer, $language);
+
+                return ['message' => $result['message'], 'source' => $result['source'], 'language' => $language,
+                    'context_token' => $this->tokens->encode($result['state'], $subject, persist: false), 'presentation' => $result['presentation']];
+            }
+        }
+        if (($intent = $meaning->explicitDevice($message)) !== null) {
+            unset($state['multipart_sections'], $state['pending_section'], $state['pending_compound'], $state['model_constraints']);
+
+            return $this->respondToCatalog($message, $customer, $state, $subject, $intent, $language);
+        }
+
+        return null;
     }
 
     /** @param array<string, mixed> $state

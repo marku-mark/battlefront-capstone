@@ -215,3 +215,13 @@ function component(string $key, string $type, array $specifications, int $quanti
         'specifications' => $specifications,
     ];
 }
+test('a confirmed PSU connector conflict still blocks staged selection when total draw is unknown', function () {
+    $result = (new CompatibilityEngine)->evaluate([
+        component('board', 'motherboard', ['required_power_connectors' => ['24pin' => 1]]),
+        component('psu', 'power_supply', ['continuous_power_w' => 450, 'connectors' => ['8pin' => 1]]),
+    ], fullChecks: true);
+
+    expect(collect($result['findings'])->firstWhere('rule', 'power.capacity')['status'])->toBe('unknown');
+    expect(collect($result['findings'])->firstWhere('rule', 'power.connectors')['status'])->toBe('incompatible');
+    expect($result['can_purchase'])->toBeFalse();
+});

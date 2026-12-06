@@ -18,6 +18,22 @@ function understood(array $overrides = []): array
         'reference' => 'new', 'position' => 0, 'clarification' => 'none'], $overrides);
 }
 
+test('single compatibility questions obey the catalog advice switch', function (bool $mobile, bool $modelLed) {
+    config(['ai_integration.enabled' => $modelLed, 'ai_integration.model_led' => $modelLed, 'ai_integration.advice_enabled' => false]);
+    ChatbotUnderstandingAgent::fake([understood(['intent' => 'compatibility', 'search_query' => 'RAM and motherboard'])])->preventStrayPrompts();
+    ChatbotEvidenceAgent::fake()->preventStrayPrompts();
+
+    $response = $this->postJson($mobile ? '/api/v1/chatbot' : '/chatbot', [
+        'message' => 'Is Atlas RAM compatible with Orion motherboard?',
+    ])->assertOk();
+
+    expect($response->json($mobile ? 'data.message' : 'message'))->toContain('PC Builder');
+    $actions = $response->json($mobile ? 'data.presentation.actions' : 'presentation.actions');
+    expect(array_column($actions, 'kind'))->toContain('builder');
+    ChatbotEvidenceAgent::assertNeverPrompted();
+    Http::assertNothingSent();
+})->with([false, true])->with([false, true]);
+
 test('a clear Hiligaynon question controls the model reply language despite an English intent label', function () {
     config(['ai_integration.enabled' => true, 'ai_integration.model_led' => true, 'ai_integration.multipart' => false,
         'ai_integration.gemini.max_calls' => 3, 'ai_integration.gemini.tokens_per_minute' => 60000]);
@@ -46,7 +62,7 @@ test('model understanding switches from computers to processors across Tagalog t
         ['answer' => 'May Atlas CPU kami sa Sagay.', 'evidence_ids' => ['product:'.$cpu->id]]])->preventStrayPrompts();
     ChatbotValidationAgent::fake([['verdict' => 'approve'], ['verdict' => 'approve']])->preventStrayPrompts();
     $first = $this->postJson('/chatbot', ['message' => 'meron po ba kayo pc?'])->assertOk()->assertJsonPath('language', 'tl')->assertJsonPath('source', 'gemini');
-    $second = $this->postJson('/chatbot', ['message' => 'meron po rin ba kayo cpu?', 'context_token' => $first->json('context_token')])->assertOk()->assertJsonPath('language', 'tl')->assertJsonPath('source', 'gemini');
+    $second = $this->postJson('/chatbot', ['message' => 'meron po rin ba kayo processor?', 'context_token' => $first->json('context_token')])->assertOk()->assertJsonPath('language', 'tl')->assertJsonPath('source', 'gemini');
     expect($first->json('message'))->toContain('Atlas Desktop PC')->not->toContain('CPU CASE');
     expect($second->json('message'))->toContain('Atlas CPU')->not->toContain('CPU CASE');
     ChatbotUnderstandingAgent::assertPromptedTimes(2);
@@ -67,12 +83,29 @@ test('unsupported inquiries retain the previous language and link to the unfilte
     ChatbotEvidenceAgent::assertNeverPrompted();
 });
 
-test('CPU discovery does not ask whether CPU means a processor or system unit', function () {
+test('ambiguous CPU discovery asks which product type before model-led understanding', function () {
     config(['ai_integration.enabled' => true, 'ai_integration.model_led' => true]);
     ChatbotUnderstandingAgent::fake([understood(['outcome' => 'clarify', 'clarification' => 'cpu_meaning'])])->preventStrayPrompts();
     ChatbotEvidenceAgent::fake()->preventStrayPrompts();
     $response = $this->postJson('/chatbot', ['message' => 'Do you have CPU?'])->assertOk();
-    expect($response->json('message'))->not->toContain('processor or a complete desktop system unit');
+    $response->assertJsonPath('presentation.clarification', true)->assertJsonPath('presentation.choices.1.question', 'Desktop system unit');
+    expect($response->json('message'))->toContain('processor chip or a desktop system unit');
+    ChatbotUnderstandingAgent::assertNeverPrompted();
+    ChatbotEvidenceAgent::assertNeverPrompted();
+});
+
+test('a model CPU clarification cannot override explicit processor wording', function () {
+    config(['ai_integration.enabled' => true, 'ai_integration.model_led' => true, 'ai_integration.gemini.max_calls' => 1, 'scout.driver' => 'null']);
+    $chip = Product::factory()->available()->for(Category::factory()->create(['name' => 'Processor']))->create(['name' => 'Atlas Processor']);
+    Product::factory()->available()->for(Category::factory()->create(['name' => 'Laptops & Desktops']))->create(['name' => 'CPU Surplus Desktop']);
+    ChatbotUnderstandingAgent::fake([understood(['outcome' => 'clarify', 'clarification' => 'cpu_meaning'])])->preventStrayPrompts();
+    ChatbotEvidenceAgent::fake()->preventStrayPrompts();
+
+    $response = $this->postJson('/chatbot', ['message' => 'Do you have processor?'])->assertOk()
+        ->assertJsonPath('presentation.clarification', false);
+
+    expect(array_column($response->json('presentation.products'), 'id'))->toBe([$chip->id]);
+    ChatbotUnderstandingAgent::assertPromptedTimes(1);
     ChatbotEvidenceAgent::assertNeverPrompted();
 });
 
@@ -227,7 +260,7 @@ test('review rejection returns current catalog facts without a repair call', fun
     ChatbotUnderstandingAgent::fake([understood(['intent' => 'facts', 'category_key' => 'processor', 'search_query' => 'CPU', 'attributes' => ['price']])])->preventStrayPrompts();
     ChatbotEvidenceAgent::fake([['answer' => 'May Atlas CPU kami sa Sagay.', 'evidence_ids' => ['product:'.$product->id]]])->preventStrayPrompts();
     ChatbotValidationAgent::fake([['verdict' => 'reject']])->preventStrayPrompts();
-    $response = $this->postJson('/chatbot', ['message' => 'CPU price?'])->assertOk()->assertJsonPath('source', 'fallback');
+    $response = $this->postJson('/chatbot', ['message' => 'Processor price?'])->assertOk()->assertJsonPath('source', 'fallback');
     expect($response->json('message'))->toContain('Atlas CPU');
     expect(app(ChatbotProviderBudget::class)->usage()['calls'])->toBe(3);
     ChatbotUnderstandingAgent::assertPromptedTimes(1);

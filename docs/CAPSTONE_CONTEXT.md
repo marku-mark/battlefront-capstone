@@ -929,15 +929,15 @@ Supported:
 - product inquiries;
 - order inquiries/status;
 - store information;
-- FAQs.
+- FAQs;
+- catalog-grounded chatbot suggestions and exact-part compatibility advice under the recorded 1 November amendment and its feature gates.
 
 Outside scope:
 
 - unrestricted open-domain conversation;
-- automated complex complaint resolution;
-- chatbot-driven product recommendation.
+- automated complex complaint resolution.
 
-Product recommendations remain the responsibility of the Product Recommendation Module.
+The Product Recommendation Module provides behavioral recommendations. Chatbot advice uses the current Battlefront catalog and reviewed specifications, with compatibility verdicts from the PHP engine.
 
 ---
 

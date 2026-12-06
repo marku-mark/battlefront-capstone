@@ -255,7 +255,7 @@ watch(
         optionsHttp.cancel();
         optionsRequest += 1;
         pickerProducts.value = [];
-        if (props.strict_selection_enabled && pickerOpen.value) loadOptions();
+        if (pickerOpen.value) loadOptions();
         replacementRequest += 1;
         replacementHttp.cancel();
         replacement.value = null;
@@ -290,41 +290,8 @@ function findProduct(productId) {
 }
 
 function addProduct(product) {
-    if (
-        transferring.value ||
-        selecting.value ||
-        Number(product.stock_quantity) < 1
-    )
-        return;
-    if (props.strict_selection_enabled) {
-        if (!product.selectable || optionsLoading.value) return;
-        return commitSelection(product.proposed_components);
-    }
-    pickerOpen.value = false;
-    const existing = selections.value.find(
-        (item) => item.product_id === product.id,
-    );
-    const allowsMultiple = allowsMultipleComponents(product.component_type);
-    if (existing && allowsMultiple) {
-        existing.quantity = Math.min(
-            existing.quantity + 1,
-            Number(product.stock_quantity ?? 99),
-        );
-    } else if (!existing) {
-        if (!allowsMultiple) {
-            selections.value = selections.value.filter(
-                (item) => item.component_type !== product.component_type,
-            );
-        }
-        selections.value.push({
-            key: `${product.component_type}-${product.id}`,
-            product_id: product.id,
-            component_type: product.component_type,
-            quantity: 1,
-            configuration: {},
-        });
-    }
-    validationError.value = '';
+    if (transferring.value || selecting.value || optionsLoading.value || !product.selectable) return;
+    return commitSelection(product.proposed_components);
 }
 
 function changeQuantity(productId, quantity) {
@@ -343,14 +310,11 @@ function changeQuantity(productId, quantity) {
         removeProduct(productId);
         return;
     }
-    if (props.strict_selection_enabled) {
-        return commitSelection(
-            requestComponents().map((part) =>
-                part.product_id === productId ? { ...part, quantity } : part,
-            ),
-        );
-    }
-    item.quantity = Math.min(quantity, Number(product.stock_quantity ?? 99));
+    return commitSelection(
+        requestComponents().map((part) =>
+            part.product_id === productId ? { ...part, quantity } : part,
+        ),
+    );
 }
 
 function removeProduct(productId) {
@@ -389,7 +353,7 @@ function openPicker(type, event) {
     validationError.value = '';
     pickerFilters.value = { search: '', brand: '', sort: 'name', page: 1 };
     optionsHttp.candidate_configuration = null;
-    if (props.strict_selection_enabled) loadOptions();
+    loadOptions();
 }
 
 function queueOptions(filters = {}) {
@@ -402,7 +366,7 @@ function queueOptions(filters = {}) {
 }
 
 async function loadOptions(filters = {}) {
-    if (!props.strict_selection_enabled || !pickerOpen.value) return;
+    if (!pickerOpen.value) return;
     pickerFilters.value = { ...pickerFilters.value, ...filters };
     const request = ++optionsRequest;
     const version = selectionVersion;
@@ -447,9 +411,9 @@ async function commitSelection(parts) {
         selectionHttp.components = parts;
         const result = await selectionHttp.post(validateBuild.url());
         if (version !== selectionVersion) return false;
-        if (!result.can_purchase || !result.selection_compatible) {
+        if (!result.can_purchase) {
             validationError.value =
-                result.selection_blockers?.join(' ') ||
+                result.purchase_blockers?.join(' ') ||
                 'These parts cannot be used together. Choose another part.';
             if (pickerOpen.value) loadOptions();
             return false;
@@ -673,9 +637,10 @@ async function startNewBuild() {
 async function loadTemplate(template) {
     if (transferring.value) return;
     if (!(await mayReplaceBuild())) return;
-    selections.value = JSON.parse(JSON.stringify(template.components)).map(
-        (item) => ({ ...item, configuration: { ...item.configuration } }),
+    const parts = template.components.map(({ key, product_id, quantity, configuration }) =>
+        ({ key, product_id, quantity, configuration: { ...configuration } }),
     );
+    if (!(await commitSelection(parts))) return;
     budget.value = template.budget ?? '';
     buildName.value = template.name;
     editingUuid.value = null;
@@ -881,23 +846,13 @@ function fanMountingPositions() {
 }
 
 function setFanMount(item, position) {
-    if (transferring.value) return;
-    if (props.strict_selection_enabled) {
-        return commitSelection(
-            requestComponents().map((part) =>
-                part.key === item.key
-                    ? {
-                          ...part,
-                          configuration: {
-                              ...part.configuration,
-                              mounting_position: position,
-                          },
-                      }
-                    : part,
-            ),
-        );
-    }
-    item.configuration = { ...item.configuration, mounting_position: position };
+    return commitSelection(
+        requestComponents().map((part) =>
+            part.key === item.key
+                ? { ...part, configuration: { ...part.configuration, mounting_position: position } }
+                : part,
+        ),
+    );
 }
 </script>
 
@@ -1361,10 +1316,7 @@ function setFanMount(item, position) {
                 "
                 :label="componentLabels[activeType]"
                 :products="
-                    (strict_selection_enabled
-                        ? pickerProducts
-                        : (components[activeType] ?? [])
-                    ).map((product) => ({
+                    pickerProducts.map((product) => ({
                         ...product,
                         summary: specificationSummary(product),
                     }))

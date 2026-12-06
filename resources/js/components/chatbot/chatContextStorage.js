@@ -2,6 +2,25 @@ const key = 'battlefront_chat_context';
 const lifetime = 15 * 60 * 1000;
 const transcriptKey = 'battlefront_chat_transcript';
 
+function privateCustomerText(content) {
+    const text = content.replace(/\p{Cf}/gu, '');
+    return /\b(?:password|passcode|senha|kontrasenyas|otp|pin|cvv|secret|api[ _-]?(?:key|secret|token)|access[ _-]?token|internal[ _-]?note)\s*[:=]\s*\S+|\bbearer\s+[a-z0-9._~+/=-]+|\bpayment-proofs[/\\]\S+/iu.test(text)
+        || /\b(?:password|passcode|senha|kontrasenyas|otp|pin|cvv|card number|secret|api[ _-]?key)\s+(?:(?:is|ko|nako)\s+)?[\w@!#$%*.-]*\d[\w@!#$%*.-]*|\b(?:sk-|AIza)[a-z0-9_-]{12,}\b|\b\d{4}[ -]?\d{4}[ -]?\d{4}[ -]?\d{4}\b/iu.test(text)
+        || /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|(?<!\d)(?:\+63[ -]?|0)9(?:[ -]?\d){9}(?!\d)|\bbf[\s\W_]*\d+\b/iu.test(text)
+        || /\b(?:my|aking|akong|akon)\s+(?:(?:shipping|delivery|billing)\s+)?(?:address|phone(?: number)?|mobile(?: number)?|email(?: address)?|full name)\s*(?:[:=]|\bis\b)\s*\S+|\b(?:my name is|ang pangalan ko ay|ang akong ngalan kay|ang akon ngalan amo)\s+\p{L}/iu.test(text)
+        || (!/^(?:how (?:do|can) i|how to|paano)\b/iu.test(text)
+            && /\b(?:my|aking|akong|akon)\s+(?:order status|order|refund|return|cancellation|parcel|payment proof)\b/iu.test(text));
+}
+
+function retainedExchanges(messages) {
+    return messages.filter((message, index) => {
+        if (message.retain !== true) return false;
+        const customer = message.role === 'customer' ? message : messages[index - 1];
+        return customer?.role !== 'customer'
+            || (customer.retain === true && !privateCustomerText(customer.content));
+    });
+}
+
 export function safePresentation(value, nested = false) {
     if (!value || typeof value.intro !== 'string') return null;
     const text = (value) => typeof value === 'string' && value.length <= 12000;
@@ -116,7 +135,14 @@ export function readChatTranscript(storage, identity, now = Date.now()) {
         ) {
             throw new Error('invalid transcript');
         }
-        saved.messages = saved.messages.map((message, index) => ({
+        const messages = retainedExchanges(saved.messages);
+        if (messages.length !== saved.messages.length) clearChatContext(storage);
+        if (messages.length !== saved.messages.length || Object.hasOwn(saved, 'draft')) {
+            saved.messages = messages;
+            delete saved.draft;
+            storage?.setItem(transcriptKey, JSON.stringify(saved));
+        }
+        saved.messages = messages.map((message, index) => ({
             id: index + 1,
             retain: true,
             role: message.role,
@@ -141,7 +167,9 @@ export function writeChatTranscript(storage, identity, snapshot, expiresAt) {
             clearChatTranscript(storage);
             return;
         }
-        const messages = snapshot.messages.filter((message) => message.retain === true).slice(-60);
+        const retained = retainedExchanges(snapshot.messages);
+        const messages = retained.slice(-60);
+        if (snapshot.messages.at(-1) !== retained.at(-1)) clearChatContext(storage);
         const payload = {
             messages,
             isOpen: snapshot.isOpen === true,

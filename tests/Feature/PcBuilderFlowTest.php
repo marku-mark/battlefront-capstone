@@ -304,6 +304,26 @@ test('compatibility endpoint rejects products that are out of stock', function (
     ])->assertUnprocessable()->assertJsonValidationErrors('components');
 });
 
+test('the picker blocks verified conflicts in staged and strict mode and labels missing evidence separately', function (bool $strict, bool $mobile) {
+    config(['pc-builder.strict_selection_enabled' => $strict]);
+    $processor = createBuilderProduct('processor', ['socket' => 'AM5']);
+    $conflict = createBuilderProduct('motherboard', ['socket' => 'AM4']);
+    $unknown = Product::factory()->available()->create();
+    ProductComponentProfile::factory()->for($unknown)->create(['component_type' => 'motherboard', 'review_status' => 'draft']);
+    $path = $mobile ? '/api/v1/pc-builder/options' : route('pc-builder.options');
+    $prefix = $mobile ? 'data.' : '';
+    $reply = $this->postJson($path, [
+        'component_type' => 'motherboard',
+        'selection_version' => 8,
+        'components' => [['key' => 'cpu', 'product_id' => $processor->id, 'quantity' => 1]],
+    ])->assertOk()->assertJsonPath($prefix.'selection_version', 8);
+
+    $options = collect($reply->json($prefix.'products'))->keyBy('id');
+    expect($options[$conflict->id])->toMatchArray(['selectable' => false, 'selection_status' => 'incompatible']);
+    expect($options[$conflict->id]['selection_reasons'][0])->toContain('AM5', 'AM4');
+    expect($options[$unknown->id])->toMatchArray(['selectable' => ! $strict, 'selection_status' => 'unknown']);
+})->with([false, true])->with([false, true]);
+
 test('customers can save, duplicate, share, and delete owned builds', function () {
     $customer = User::factory()->customer()->create();
     $processor = createBuilderProduct('processor', ['integrated_graphics' => true]);

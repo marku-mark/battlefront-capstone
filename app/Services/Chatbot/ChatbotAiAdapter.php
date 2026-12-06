@@ -2,6 +2,7 @@
 
 namespace App\Services\Chatbot;
 
+use App\Actions\Chatbot\CategorizeChatbotQuery;
 use App\Actions\Chatbot\ClassifyChatbotInquiry;
 use App\Ai\Agents\ChatbotEvidenceAgent;
 use App\Ai\Agents\ChatbotIntentAgent;
@@ -710,6 +711,7 @@ class ChatbotAiAdapter
         $publicText = preg_replace('/(?![\n\r\t])[\p{Cf}\p{Cc}]/u', '', $message);
 
         return $publicText === null || trim($publicText) === '' || $this->isPrivateInput($publicText)
+            || app(CategorizeChatbotQuery::class)->isOffScopeCommand($publicText)
             ? null
             : mb_substr($publicText, 0, 1000);
     }

@@ -250,70 +250,52 @@ test('failed saves and empty builds never reach cart transfer', async () => {
     stop();
 });
 
-test('picker filters by stock, brand, search and price without mutating catalog order', () => {
+test('picker sends search and ordering to the options endpoint and retains server verdicts', async () => {
     const products = [
-        { id: 1, name: 'Alpha', brand: 'A', stock_quantity: 1, price: 50 },
-        { id: 2, name: 'Beta', brand: 'B', stock_quantity: 0, price: 20 },
+        { id: 1, name: 'Alpha', brand: 'A', stock_quantity: 1, selectable: false },
+        { id: 2, name: 'Beta', brand: 'B', stock_quantity: 0, selectable: false },
     ];
-    const { state, stop } = setup('ComponentPicker.vue', {
-        products,
-        label: 'CPU',
-    });
-    assert.deepEqual(
-        state.visible.value.map((p) => p.id),
-        [1],
-    );
-    state.showUnavailable.value = true;
-    state.sort.value = 'price';
-    assert.deepEqual(
-        state.visible.value.map((p) => p.id),
-        [2, 1],
-    );
+    const { state, emits, stop } = setup('ComponentPicker.vue', { products, label: 'CPU' });
     state.brand.value = 'B';
-    assert.deepEqual(
-        state.visible.value.map((p) => p.id),
-        [2],
-    );
-    state.search.value = 'missing';
-    assert.equal(state.visible.value.length, 0);
-    assert.deepEqual(
-        products.map((p) => p.id),
-        [1, 2],
-    );
+    state.sort.value = 'price';
+    state.search.value = 'beta';
+    await Vue.nextTick();
+    assert.deepEqual(emits.at(-1).payload, { search: 'beta', brand: 'B', sort: 'price', page: 1 });
+    assert.deepEqual(state.visible.value.map((part) => part.id), [1, 2]);
     stop();
 });
 
-test('selection replaces singleton parts, caps quantities and requires GPU and cooling when specified', () => {
+test('staged selection uses the server proposal and blocks stale stock without losing selections', async () => {
     const cpu = {
-        id: 1,
-        component_type: 'processor',
-        stock_quantity: 2,
+        id: 1, component_type: 'processor', stock_quantity: 2,
         specifications: { integrated_graphics: false, included_cooler: false },
     };
     const replacement = { ...cpu, id: 2 };
     const memory = { id: 3, component_type: 'memory', stock_quantity: 2 };
-    const { state, stop } = setup('Index.vue', {
+    const { state, requests, stop } = setup('Index.vue', {
+        strict_selection_enabled: false,
         components: { processor: [cpu, replacement], memory: [memory] },
     });
-    state.addProduct(cpu);
-    state.addProduct(replacement);
-    assert.equal(state.selections.value.length, 1);
-    assert.equal(state.selections.value[0].product_id, 2);
+    state.selections.value = [{ key: 'cpu', product_id: 1, component_type: 'processor', quantity: 1 }];
+    const proposed = [{ key: 'cpu', product_id: 2, quantity: 1 }, { key: 'ram', product_id: 3, quantity: 2 }];
+    const result = state.addProduct({ ...replacement, selectable: true, proposed_components: proposed });
+    requests[0].resolve({ can_purchase: true, selection_compatible: false, complete: false });
+    await result;
+    assert.deepEqual(state.selections.value.map((part) => part.product_id), [2, 3]);
     assert.ok(state.requiredMissing.value.includes('graphics_card'));
     assert.ok(state.requiredMissing.value.includes('cooler'));
-    state.addProduct(memory);
-    state.addProduct(memory);
-    state.addProduct(memory);
+
+    const increase = state.changeQuantity(3, 3);
+    assert.equal(requests[1].data[1].quantity, 3);
+    requests[1].resolve({ can_purchase: false, purchase_blockers: ['Stock changed'] });
+    await increase;
     assert.equal(state.selections.value[1].quantity, 2);
-    state.changeQuantity(3, 1.5);
-    assert.equal(state.selections.value[1].quantity, 2);
-    state.addProduct({ id: 4, component_type: 'storage', stock_quantity: 0 });
-    assert.equal(state.selections.value.length, 2);
+    assert.match(state.validationError.value, /Stock changed/);
     stop();
 });
 
 test('replacing a customer build waits for confirmation and cancellation retains selections', async () => {
-    const { state, confirmations, stop } = setup();
+    const { state, confirmations, requests, stop } = setup();
     state.selections.value = [{ key: 'cpu', product_id: 1, quantity: 1 }];
     const canceled = state.startNewBuild();
     assert.equal(state.selections.value.length, 1);
@@ -331,6 +313,9 @@ test('replacing a customer build waits for confirmation and cancellation retains
         ],
     });
     confirmations[1].resolve(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(requests[0].url, 'validate');
+    requests[0].resolve({ can_purchase: true, complete: true });
     await accepted;
     assert.equal(state.selections.value[0].product_id, 2);
     assert.equal(state.buildName.value, 'Starter');
@@ -713,7 +698,7 @@ test('strict selection revalidates the proposal before committing and rejects a 
     requests[0].resolve({
         can_purchase: false,
         selection_compatible: false,
-        selection_blockers: ['Facts changed'],
+        purchase_blockers: ['Facts changed'],
     });
     await failed;
     assert.equal(state.selections.value.length, 0);

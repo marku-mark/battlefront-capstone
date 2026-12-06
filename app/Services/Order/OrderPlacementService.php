@@ -423,7 +423,7 @@ class OrderPlacementService
                 throw ValidationException::withMessages(['cart_item_ids' => 'Select the full PC configuration to check out.']);
             }
 
-            $validation = app(CompatibilityEngine::class)->evaluate($components, (bool) config('pc-builder.strict_selection_enabled'));
+            $validation = app(CompatibilityEngine::class)->evaluate($components, (bool) config('pc-builder.strict_selection_enabled'), fullChecks: true);
             if (! $validation['can_purchase']) {
                 throw ValidationException::withMessages(['cart_item_ids' => implode(' ', $validation['purchase_blockers'])]);
             }

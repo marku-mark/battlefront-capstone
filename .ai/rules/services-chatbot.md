@@ -86,3 +86,6 @@ For recommendation turns, Laravel decides whether a supplied constraint or missi
 
 ## Treat a repeated shopping subject with a price as a follow-up
 When a pending shopping request receives a price update plus the same recognized catalog family and subtype, merge the price without clearing its goal or missing details. Explicit browsing and genuinely new subjects take precedence; keep strict versus inclusive bounds. Repair ambiguous-looking numeric shorthand only under price cues or an explicitly pending budget, with ordinary catalog identifiers preserved. Preserve pending public topics across interruptions using a recognized catalog scope rather than raw history.
+
+## Disambiguate CPU and AIO at the chatbot boundary
+Ask what bare CPU or AIO means before model-led or deterministic retrieval, preserving public constraints in the expiring choice context. Explicit product types, exact models and accessories bypass this prompt. System units are a chatbot subtype of Laptops & Desktops, and the ordinary catalog CPU query still maps to Processor.

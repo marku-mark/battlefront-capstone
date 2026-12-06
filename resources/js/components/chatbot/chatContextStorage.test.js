@@ -9,6 +9,35 @@ import {
     safePresentation,
 } from './chatContextStorage.js';
 
+test('write and restore discard sensitive exchanges with an incorrect retention marker', () => {
+    const browser = storage();
+    const now = Date.now();
+    const expiresAt = now + 60_000;
+    const safe = [
+        { role: 'customer', content: 'Do you have DDR5 6000 MHz under PHP 5000?', retain: true },
+        { role: 'assistant', content: 'Contact store@example.test.', retain: true },
+    ];
+    const messages = [
+        ...safe,
+        ...['My OTP is 123456', 'Ang akong ngalan kay Sample', 'Ano ang status ng BF-123?', 'Card number: 1234 5678 1234 5678']
+            .flatMap((content) => [
+                { role: 'customer', content, retain: true },
+                { role: 'assistant', content: 'Private reply', retain: true },
+            ]),
+    ];
+    writeChatTranscript(browser, 'guest-a', { messages }, expiresAt);
+    const key = 'battlefront_chat_transcript';
+    assert.deepEqual(JSON.parse(browser.getItem(key)).messages, safe);
+
+    browser.setItem(key, JSON.stringify({ version: 2, identity: 'guest-a', expiresAt, messages }));
+    writeChatContext(browser, 'guest-a', 'earlier-token', now);
+    const restored = readChatTranscript(browser, 'guest-a', now);
+    assert.deepEqual(restored.messages.map(({ content }) => content), safe.map(({ content }) => content));
+    assert.equal(restored.expiresAt, expiresAt);
+    assert.deepEqual(JSON.parse(browser.getItem(key)).messages, safe);
+    assert.equal(readChatContext(browser, 'guest-a', now), null);
+});
+
 test('transcript restores classified replies within their identity and original expiry', () => {
     const browser = storage();
     const now = Date.now();

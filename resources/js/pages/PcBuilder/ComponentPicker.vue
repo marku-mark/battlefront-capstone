@@ -37,10 +37,16 @@ const emit = defineEmits([
     'filters',
     'retry',
 ]);
+const selectionLabels = {
+    incompatible: 'Not compatible',
+    unknown: 'Compatibility unverified',
+    warning: 'Check required',
+    unavailable: 'Unavailable',
+};
 const search = ref('');
 const brand = ref('');
 const sort = ref('name');
-const showUnavailable = ref(false);
+
 const fanMount = ref('');
 const brands = computed(() =>
     props.availableBrands?.length
@@ -53,32 +59,9 @@ const brands = computed(() =>
               ),
           ].sort(),
 );
-const visible = computed(() =>
-    props.products
-        .filter(
-            (product) =>
-                `${product.name} ${product.brand ?? ''}`
-                    .toLowerCase()
-                    .includes(search.value.trim().toLowerCase()) &&
-                (!brand.value || product.brand === brand.value) &&
-                (props.strict ||
-                    showUnavailable.value ||
-                    Number(product.stock_quantity) > 0),
-        )
-        .sort(
-            (a, b) =>
-                (props.strict
-                    ? Number(b.selectable) - Number(a.selectable)
-                    : 0) ||
-                (sort.value === 'name'
-                    ? a.name.localeCompare(b.name)
-                    : (Number(a.price) - Number(b.price)) *
-                      (sort.value === 'price_desc' ? -1 : 1)),
-        ),
-);
+const visible = computed(() => props.products);
 watch([search, brand, sort], () => {
-    if (props.strict)
-        emit('filters', {
+    emit('filters', {
             search: search.value,
             brand: brand.value,
             sort: sort.value,
@@ -86,7 +69,7 @@ watch([search, brand, sort], () => {
         });
 });
 watch(fanMount, (position) => {
-    if (props.strict && props.componentType === 'fan')
+    if (props.componentType === 'fan')
         emit('filters', {
             candidate_configuration: position
                 ? { mounting_position: position }
@@ -125,12 +108,11 @@ function restoreFocus(event) {
                 <DialogDescription>{{
                     strict
                         ? 'Only verified parts compatible with your selected build can be added.'
-                        : 'Choose a catalog part. Compatibility is checked after selection.'
+                        : 'Incompatible parts are blocked. Parts with unverified compatibility are labeled.'
                 }}</DialogDescription>
             </DialogHeader>
             <label
                 v-if="
-                    strict &&
                     componentType === 'fan' &&
                     mountingPositions.length
                 "
@@ -194,10 +176,6 @@ function restoreFocus(event) {
                     >Try again</Button
                 >
             </p>
-            <label class="flex items-center gap-2 text-sm"
-                ><input v-model="showUnavailable" type="checkbox" /> Show
-                out-of-stock parts</label
-            >
             <div class="min-h-0 overflow-y-auto" aria-live="polite">
                 <p
                     v-if="!products.length && !loading && !error"
@@ -274,8 +252,13 @@ function restoreFocus(event) {
                             >
                         </details>
                         <div class="mt-3 flex flex-wrap items-center gap-3">
+                            <p
+                                v-if="product.selection_status !== 'compatible'"
+                                class="w-full text-xs font-semibold"
+                                :class="product.selection_status === 'incompatible' ? 'text-destructive' : 'text-muted-foreground'"
+                            >{{ selectionLabels[product.selection_status] }}</p>
                             <ul
-                                v-if="strict && !product.selectable"
+                                v-if="product.selection_reasons?.length"
                                 class="text-muted-foreground w-full space-y-1 text-xs"
                             >
                                 <li
@@ -303,7 +286,7 @@ function restoreFocus(event) {
                                     busy ||
                                     loading ||
                                     Number(product.stock_quantity) < 1 ||
-                                    (strict && !product.selectable)
+                                    !product.selectable
                                 "
                                 @click="emit('select', product)"
                                 >{{
@@ -326,7 +309,6 @@ function restoreFocus(event) {
                             >
                             <Button
                                 v-if="
-                                    strict &&
                                     product.can_resolve &&
                                     !product.selectable
                                 "
@@ -340,7 +322,7 @@ function restoreFocus(event) {
                 </article>
             </div>
             <div
-                v-if="strict && lastPage > 1"
+                v-if="lastPage > 1"
                 class="flex items-center justify-between gap-3 text-sm"
             >
                 <Button

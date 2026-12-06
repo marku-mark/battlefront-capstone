@@ -164,6 +164,10 @@ function mobileCompleteBuild(): array
         }
         if ($type === 'motherboard') {
             $specifications['cpu_support'] = [['model' => 'Test CPU', 'minimum_bios_version' => '1.0']];
+            $specifications['required_power_connectors'] = ['24pin' => 1];
+        }
+        if ($type === 'power_supply') {
+            $specifications['connectors'] = ['24pin' => 1];
         }
         $product = mobileBuilderProduct($type, $specifications);
 

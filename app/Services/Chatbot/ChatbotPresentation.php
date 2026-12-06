@@ -76,6 +76,11 @@ class ChatbotPresentation
                         default => " — {$quantity} available",
                     };
                 }
+                $notice = $product['demo_notice'] ?? null;
+                if ($notice === null && ($product['category'] ?? null) === 'Laptops & Desktops'
+                    && preg_match('/\b(?:barebones?|no ram|no hdd|no ssd|no os)\b/iu', $product['name'])) {
+                    $notice = app(ChatbotLocalizedResponse::class)->text('Confirm the missing parts or operating system before buying.', $language);
+                }
 
                 return [
                     'id' => $product['id'],
@@ -90,7 +95,7 @@ class ChatbotPresentation
                         'hil' => ['name' => 'Ngalan sang produkto', 'price' => 'Presyo', 'stock' => 'Kahimtangan sang stock', 'view' => $linkAvailable ? 'Tan-awa ang produkto' : 'Indi available ang pahina sang produkto'],
                         default => ['name' => 'Product name', 'price' => 'Price', 'stock' => 'Availability', 'view' => $linkAvailable ? 'View Product' : 'Product page unavailable'],
                     },
-                    'notice' => $product['demo_notice'] ?? null,
+                    'notice' => $notice,
                 ];
             }, $products);
         }
@@ -128,7 +133,9 @@ class ChatbotPresentation
                 : (preg_match('/\b(?:order|payment|refund|return|cancel|delivery)\b/iu', app(ChatbotLanguage::class)->canonical($question)) === 1
                     ? ($customer === null ? 'login' : 'orders') : null)),
         };
-        if ($result['category']->value === 'faq' && in_array(app(ClassifyChatbotInquiry::class)->execute($question)['rule_topic'], ['payment_methods', 'delivery_quote'], true)) {
+        if ($result['message'] === app(ChatbotLocalizedResponse::class)->text(ChatbotCatalogAdvice::COMPATIBILITY_UNAVAILABLE, $language)) {
+            $kind = 'builder';
+        } elseif ($result['category']->value === 'faq' && in_array(app(ClassifyChatbotInquiry::class)->execute($question)['rule_topic'], ['payment_methods', 'delivery_quote'], true)) {
             $kind = null;
         }
         if ($kind !== null) {
@@ -342,6 +349,23 @@ class ChatbotPresentation
 
         if (isset($presentation['sections'])) {
             $presentation['sections'] = array_map(fn (array $section): array => $this->finalize($section, $language), $presentation['sections']);
+            $localized = app(ChatbotLocalizedResponse::class);
+            $scopedSections = 0;
+            foreach ($presentation['sections'] as $index => $section) {
+                if (($section['products'] ?? []) === [] || ($section['heading'] ?? '') === '') {
+                    continue;
+                }
+                foreach ($section['actions'] as $actionIndex => $action) {
+                    if ($action['kind'] === 'catalog' && ($action['query'] ?? '') !== '') {
+                        $presentation['sections'][$index]['actions'][$actionIndex]['label'] = sprintf($localized->text('Browse %s', $language), $section['heading']);
+                        $scopedSections++;
+                        break;
+                    }
+                }
+            }
+            if ($scopedSections > 1) {
+                $presentation['actions'] = array_values(array_filter($presentation['actions'] ?? [], fn (array $action): bool => $action['kind'] !== 'catalog' || ($action['query'] ?? '') !== ''));
+            }
         }
 
         $presentation['actions'] = collect($presentation['actions'] ?? [])->unique($this->actionDestination(...))->values()->all();

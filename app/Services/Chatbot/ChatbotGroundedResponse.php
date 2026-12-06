@@ -194,8 +194,8 @@ class ChatbotGroundedResponse
             } elseif (array_key_exists('specification_review_status', $product)) {
                 $evidence[$id] .= ' Verified technical specifications are unavailable; do not infer performance or compatibility from the name or description.';
             }
-            if (preg_match('/\b(?:barebone|barebones)\b/iu', $product['name']) === 1) {
-                $evidence[$id] .= ' Barebones system: included parts do not establish a complete ready-to-use computer; confirm missing components with staff.';
+            if (preg_match('/\b(?:barebones?|no ram|no hdd|no ssd|no os)\b/iu', $product['name']) === 1) {
+                $evidence[$id] .= ' Incomplete system configuration: confirm missing components or operating system with staff.';
             }
         }
 
@@ -289,7 +289,7 @@ class ChatbotGroundedResponse
         }
         if (preg_match('/\b(?:complete|ready[- ]to[- ]use|fully assembled)\b/iu', $answer) === 1) {
             foreach ($selection['evidence_ids'] as $id) {
-                if (is_string($id) && preg_match('/\b(?:barebone|barebones)\b/iu', $evidence[$id] ?? '') === 1) {
+                if (is_string($id) && preg_match('/\b(?:barebones?|incomplete system configuration)\b/iu', $evidence[$id] ?? '') === 1) {
                     return null;
                 }
             }

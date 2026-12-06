@@ -25,6 +25,7 @@ class CompatibleComponentOptions
             && (($input['search'] ?? '') === '' || str_contains(mb_strtolower($product['name'].' '.($product['brand'] ?? '')), mb_strtolower($input['search'])))
             && (($input['brand'] ?? '') === '' || $product['brand'] === $input['brand']));
         $options = [];
+        $strict = (bool) config('pc-builder.strict_selection_enabled');
         foreach ($candidates as $candidate) {
             $multiple = ComponentTypes::definitions()[$candidate['component_type']]['multiple'];
             $proposed = array_values(array_filter($selection, fn (array $item): bool => ! in_array($item['key'], $removeKeys, true)
@@ -67,20 +68,32 @@ class CompatibleComponentOptions
                     'evidence' => $product['evidence'],
                 ];
             }
-            $validation = $this->engine->evaluate($resolved, true);
-            $reasons = array_values(array_unique([...$reasons, ...$candidate['selection_issues'], ...$validation['purchase_blockers']]));
+            $validation = $this->engine->evaluate($resolved, $strict, fullChecks: true);
+            $findings = array_filter($validation['findings'], fn (array $finding): bool => $finding['scope'] === 'selected_parts');
+            $statuses = array_column($findings, 'status');
+            $status = match (true) {
+                in_array('incompatible', $statuses, true) => 'incompatible',
+                $reasons !== [] => 'unavailable',
+                in_array('warning', $statuses, true) => 'warning',
+                $candidate['selection_issues'] !== [] || in_array('unknown', $statuses, true) => 'unknown',
+                default => 'compatible',
+            };
+            $selectable = $reasons === [] && $validation['can_purchase'] && (! $strict || $candidate['selection_issues'] === []);
+            $conflicts = array_column(array_filter($findings, fn (array $finding): bool => $finding['status'] === 'incompatible'), 'message');
+            $reasons = array_values(array_unique([...$conflicts, ...$reasons, ...$validation['purchase_blockers'], ...$candidate['selection_issues'],
+                ...array_column(array_filter($findings, fn (array $finding): bool => $finding['status'] !== 'compatible'), 'message')]));
             $affected = [];
             foreach ($validation['findings'] as $finding) {
-                if ($finding['scope'] === 'selected_parts' && $finding['status'] !== 'compatible') {
+                if ($finding['scope'] === 'selected_parts' && ($finding['status'] === 'incompatible' || ($strict && $finding['status'] !== 'compatible'))) {
                     $affected = [...$affected, ...$finding['component_keys']];
                 }
             }
             $affected = array_values(array_intersect(array_unique($affected), array_column($proposed, 'key'), array_column($selection, 'key')));
-            $standalone = $this->engine->evaluate(array_values(array_filter($resolved, fn (array $part): bool => $part['key'] === $candidateKey)), true);
+            $standalone = $this->engine->evaluate(array_values(array_filter($resolved, fn (array $part): bool => $part['key'] === $candidateKey)), $strict, fullChecks: true);
             $options[] = [
-                ...$candidate, 'selectable' => $reasons === [], 'selection_reasons' => $reasons,
+                ...$candidate, 'selectable' => $selectable, 'selection_status' => $status, 'selection_reasons' => $reasons,
                 'affected_keys' => $affected,
-                'can_resolve' => ! $multiple && $candidate['selection_issues'] === [] && $standalone['can_purchase'] && $affected !== [] && (int) $candidate['stock_quantity'] >= $quantity,
+                'can_resolve' => ! $multiple && (! $strict || $candidate['selection_issues'] === []) && $standalone['can_purchase'] && $affected !== [] && (int) $candidate['stock_quantity'] >= $quantity,
                 'proposed_components' => $proposed,
             ];
         }
@@ -100,13 +113,26 @@ class CompatibleComponentOptions
     public function readiness(): array
     {
         $catalog = $this->builder->catalog();
-        $products = collect($catalog)->flatten(1)->keyBy('id');
+        $products = [];
+        foreach ($catalog as $group) {
+            foreach ($group as $product) {
+                $products[$product['id']] = $product;
+            }
+        }
         $templates = app(PcBuildTemplateService::class)->forCatalog($catalog);
         $verifiedTemplate = null;
         foreach ($templates as $template) {
             $parts = [];
+            $demand = [];
             foreach ($template['components'] as $item) {
-                $product = $products->get($item['product_id']);
+                $product = $products[$item['product_id']] ?? null;
+                if ($product === null) {
+                    continue 2;
+                }
+                $demand[$product['id']] = ($demand[$product['id']] ?? 0) + $item['quantity'];
+                if ($demand[$product['id']] > $product['stock_quantity']) {
+                    continue 2;
+                }
                 $parts[] = ['key' => $item['key'], 'product_id' => $product['id'], 'component_type' => $product['component_type'], 'quantity' => $item['quantity'],
                     'configuration' => $item['configuration'] ?? [], 'specifications' => $product['specifications'], 'specifications_reviewed' => $product['selection_issues'] === []];
             }
@@ -121,8 +147,8 @@ class CompatibleComponentOptions
             'ready' => $verifiedTemplate !== null,
             'verified_template_uuid' => $verifiedTemplate,
             'strict_selection_enabled' => (bool) config('pc-builder.strict_selection_enabled'),
-            'eligible_products' => $products->count(),
-            'verified_products' => $products->filter(fn (array $product): bool => $product['selection_issues'] === [])->count(),
+            'eligible_products' => count($products),
+            'verified_products' => count(array_filter($products, fn (array $product): bool => $product['selection_issues'] === [])),
             'missing_types' => array_keys(array_filter($catalog, fn (array $options): bool => ! collect($options)->contains(fn (array $product): bool => $product['selection_issues'] === []))),
         ];
     }

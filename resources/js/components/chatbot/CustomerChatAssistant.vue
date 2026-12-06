@@ -56,6 +56,10 @@ let restoring = true;
 
 onMounted(() => {
     isMounted.value = true;
+    const saved = readChatTranscript(
+        contextStorage(),
+        page.props.chatbotMemory?.identity,
+    );
     if (page.props.chatbotMemory?.identity) {
         inquiry.context_token = readChatContext(
             contextStorage(),
@@ -64,10 +68,6 @@ onMounted(() => {
     } else {
         clearChatContext(contextStorage());
     }
-    const saved = readChatTranscript(
-        contextStorage(),
-        page.props.chatbotMemory?.identity,
-    );
     if (saved) {
         messages.value = saved.messages;
         nextMessageId =

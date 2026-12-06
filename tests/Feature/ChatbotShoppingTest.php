@@ -46,7 +46,7 @@ test('broad suggestions clarify and explicit browsing returns eligible catalog p
         expect($reply['presentation']['products'][0]['stock'])->toBe('Available at Sagay');
     }
 })->with([
-    ['Processor', 'cpu', 'AMD Ryzen Processor'],
+    ['Processor', 'processor', 'AMD Ryzen Processor'],
     ['RAM', 'ram', 'DDR4 RAM'],
     ['Motherboard', 'motherboard', 'Biostar Motherboard'],
     ['Graphics Card', 'gpu', 'GeForce Graphics Card'],

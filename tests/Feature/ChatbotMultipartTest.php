@@ -47,6 +47,25 @@ test('multipart answers public needs in order using live facts and one understan
     Http::assertNothingSent();
 });
 
+test('disabled compatibility advice leaves the other multipart answer available', function () {
+    config(['ai_integration.advice_enabled' => false]);
+    $drive = Product::factory()->available()->for(Category::factory()->create(['name' => 'Storage']))->create(['name' => 'Atlas SSD']);
+    $compatibility = multipartIntent(['intent' => 'compatibility', 'search_query' => 'Orion RAM and Orion motherboard', 'product_mentions' => []]);
+    ChatbotMultipartUnderstandingAgent::fake([multipartIntent(['parts' => [$compatibility, multipartIntent()], 'parts_overflow' => false])])->preventStrayPrompts();
+
+    $response = $this->postJson('/api/v1/chatbot', ['message' => 'Is Orion RAM compatible with Orion motherboard? Also what is the price of Atlas SSD?'])
+        ->assertOk()->assertJsonPath('data.source', 'fallback');
+
+    $first = $response->json('data.presentation.sections.0');
+    $second = $response->json('data.presentation.sections.1');
+    expect($first['intro'])->toContain('PC Builder')
+        ->and($first['products'])->toBe([])
+        ->and(array_column($response->json('data.presentation.actions'), 'kind'))->toContain('builder')
+        ->and(array_column($second['products'], 'id'))->toBe([$drive->id]);
+    ChatbotMultipartAnswerAgent::assertNeverPrompted();
+    Http::assertNothingSent();
+});
+
 test('model-led discovery treats laptop RAM as one product type even if understanding splits it', function () {
     $ram = Product::factory()->available()->for(Category::factory()->state(['name' => 'RAM']))->create(['name' => 'ADATA DDR5 16GB SODIMM']);
     Product::factory()->available()->for(Category::factory()->state(['name' => 'Laptops & Desktops']))->create(['name' => 'Laptop with RAM']);

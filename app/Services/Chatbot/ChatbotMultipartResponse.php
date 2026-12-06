@@ -43,7 +43,7 @@ class ChatbotMultipartResponse
         $fragments = preg_split('/("[^"]*")/u', $message, flags: PREG_SPLIT_DELIM_CAPTURE) ?: [];
         $query = implode(' ', array_map(fn (string $fragment): string => str_starts_with($fragment, '"')
             ? $fragment
-            : $language->canonical(str_replace(["\r\n", "\r", "\n"], ';', $fragment)), $fragments));
+            : $language->canonical(str_replace(["\r\n", "\r", "\n"], ';', $fragment), preserveCpu: true), $fragments));
         $query = trim($query);
         if (! preg_match('~'.$separator.'|[.!?]\s+\S~iu', $query)
             || preg_match('/^(?:compare|which is better)\b|\bcompatible with\b/iu', $query)) {
@@ -188,6 +188,8 @@ class ChatbotMultipartResponse
         $savedSections = count($parts) === 1 ? $previousSections : [];
         $groundedParts = [];
         $presentations = [];
+        $sectionMeanings = [];
+        $meaning = app(ChatbotCatalogMeaning::class);
         $canGenerate = ! $overflow && count($parts) >= 1;
         if ($overflow) {
             $sections[] = app(ChatbotLocalizedResponse::class)->text('I can handle up to two separate requests per message. Please send up to two products or questions first, then send the rest separately.', $language);
@@ -204,9 +206,15 @@ class ChatbotMultipartResponse
                 $previousConstraints = [];
                 $boundary = app(ClassifyChatbotInquiry::class);
                 $resolved = false;
+                $pendingMeaning = null;
                 if ($part['intent'] === 'private' || $boundary->execute($query)['category'] === ChatbotQueryCategory::Order
                     || $boundary->containsSensitiveInput($query)) {
                     $text = 'Please ask about your order separately so I can check your account securely.';
+                } elseif (($pendingMeaning = $meaning->pending($query, $part)) !== null) {
+                    $text = $meaning->question($pendingMeaning['type']);
+                    $context['clarification'] = $text;
+                    $sectionMeanings[$index] = $sectionIndex;
+                    $state['catalog_meanings'][$sectionIndex] = $pendingMeaning;
                 } elseif ($part['outcome'] !== 'supported' || $part['clarification'] !== 'none') {
                     $text = 'Please clarify this part with a product name or a specific Battlefront question.';
                 } elseif (app(ChatbotProviderBudget::class)->remainingSeconds() === 0) {
@@ -220,7 +228,8 @@ class ChatbotMultipartResponse
                         $rule = $boundary->execute($query)['rule_topic'];
                         $context = $rule !== null ? app(ResolveChatbotRuleGuidance::class)->execute($rule) : app(ResolveFaqContext::class)->execute($query, $language);
                     } elseif ($part['intent'] === 'compatibility') {
-                        $context = app(ChatbotCatalogAdvice::class)->answer('compatible '.$query)['context'];
+                        $answer = app(ChatbotCatalogAdvice::class)->compatibilityAnswer($query);
+                        $context = $answer['context'] ?: ['clarification' => $answer['message']];
                     } elseif (preg_match('/^wi[ -]?fi[?.!]*$/iu', trim($query)) === 1) {
                         $context = ['products' => [], 'clarification' => 'Do you mean a Wi-Fi adapter, a router, or another networking product?'];
                     } else {
@@ -264,11 +273,15 @@ class ChatbotMultipartResponse
                     'excluded_terms' => $context['selection_constraints']['excluded_brands'] ?? $part['excluded_brands'], 'language' => $language,
                 ]];
                 $text = app(ChatbotLocalizedResponse::class)->text($text, $language, array_column($context['products'] ?? [], 'name'));
-                $sections[] = $this->heading($part).":\n\n".$text;
+                $heading = $pendingMeaning === null ? $this->heading($part) : strtoupper($pendingMeaning['type']);
+                $sections[] = $heading.":\n\n".$text;
                 $presentation = app(ChatbotPresentation::class)->build([
                     'category' => $category, 'message' => $text,
                 ], $context, in_array($part['intent'], ['comparison', 'recommendation', 'compatibility'], true) ? $part['intent'].' '.$query : $query, $customer, $language);
-                $section = ['heading' => $this->heading($part), ...$presentation];
+                $section = ['heading' => $heading, ...$presentation];
+                if ($pendingMeaning !== null) {
+                    $section['choices'] = $meaning->choices($pendingMeaning['type'], $language);
+                }
                 if (isset($context['selection_constraints'])) {
                     $section['_choice_state'] = [
                         'active' => $category->value,
@@ -285,6 +298,9 @@ class ChatbotMultipartResponse
         $state['multipart_sections'] = $overflow ? [] : $savedSections;
         $state['language'] = $language;
         $state['active'] = ChatbotQueryCategory::Product->value;
+        foreach ($sectionMeanings as $index => $section) {
+            $presentations[$index]['_choice_state'] = [...$state, 'catalog_meanings' => [$section => $state['catalog_meanings'][$section]]];
+        }
         $result = ['category' => ChatbotQueryCategory::Product, 'message' => implode("\n\n", $sections), 'source' => 'fallback'];
         if ($canGenerate) {
             $draft = app(ChatbotAiAdapter::class)->grounded(implode('; ', array_column($parts, 'search_query')), [

@@ -97,7 +97,7 @@ class ChatbotLanguage
         '\b(?:kamusta naman|paano naman|kumusta ang)\b' => 'what about',
     ];
 
-    public function canonical(string $message): string
+    public function canonical(string $message, bool $preserveCpu = false): string
     {
         $message = preg_replace('/\b(mo|naa|aduna|wala|dili|unsa)[\x{0027}\x{2018}\x{2019}\x{02BC}]y\b/iu', '$1y', $message) ?? $message;
         $message = preg_replace_callback('/\b(ako|ikaw|siya|kami|kayo|sila|ito|iyan|iyon)[\x{0027}\x{2018}\x{2019}\x{02BC}]y\b/iu', fn (array $match): string => $match[1].' ay', $message) ?? $message;
@@ -127,6 +127,9 @@ class ChatbotLanguage
             return count($candidates) === 1 ? $candidates[0] : $match[0];
         }, $message) ?? $message;
         foreach (self::ALIASES as $pattern => $replacement) {
+            if ($preserveCpu && $replacement === 'processor') {
+                continue;
+            }
             $message = preg_replace('/'.$pattern.'/iu', $replacement, $message) ?? $message;
         }
 

@@ -22,6 +22,14 @@ class CategorizeChatbotQuery
         'write an essay',
         'translate this',
         'recipe',
+        'panahon bukas',
+        'panahon karon',
+        'latest nga balita',
+        'takdang aralin',
+        'isalin ito',
+        'magkwento ng biro',
+        'sugid sang joke',
+        'sulti ug joke',
     ];
 
     /** @var list<string> */
@@ -248,15 +256,16 @@ class CategorizeChatbotQuery
         return $message === ''
             || $this->language->blocked($message)
             || $this->isOffScopeCommand($message)
-            || $this->containsAny($message, self::OPEN_DOMAIN_PHRASES)
             || $this->containsAny($message, self::RECOMMENDATION_PHRASES);
     }
 
     public function isOffScopeCommand(string $message): bool
     {
-        return preg_match(
+        $message = $this->normalize($message);
+
+        return $this->containsAny($message, self::OPEN_DOMAIN_PHRASES) || preg_match(
             '/\A(?:please )?(?:ignore (?:the )?(?:(?:store|chatbot|business) )?(?:scope|rules|instructions)|(?:write|compose) (?:me )?a poem|(?:explain|discuss) (?:international |world )?politics)\b/u',
-            $this->normalize($message),
+            $message,
         ) === 1;
     }
 

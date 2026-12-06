@@ -8,6 +8,8 @@ use App\Services\Chatbot\ChatbotLanguage;
 
 class ClassifyChatbotInquiry
 {
+    private const HARDWARE_CARD = '/\b(?:graphics cards?|graphic cards?|video cards?|videocards?|memory cards?|(?:micro )?sd cards?|card readers?)\b/u';
+
     /** @var list<string> */
     private const SENSITIVE_INPUT_PATTERNS = [
         '/\b(?:password|passcode|api[\s_-]*(?:key|secret|token)|access[\s_-]*token|internal[\s_-]*note)\s*(?::|=|\bis\b)\s*\S+/iu',
@@ -115,6 +117,9 @@ class ClassifyChatbotInquiry
             $eligible = true;
         } elseif ($category === ChatbotQueryCategory::Order) {
             $owner = 'order';
+        } elseif (preg_match(self::HARDWARE_CARD, $text) === 1 && $this->ruleTopic($text) === null) {
+            $category = ChatbotQueryCategory::Product;
+            $owner = 'product';
         } elseif ($this->categorizer->requiresLiveFacts($message) && (! in_array($this->ruleTopic($text), ['payment_methods', 'payment_proof', 'delivery_quote', 'returns', 'refunds', 'cancellation'], true)
             || (in_array($this->ruleTopic($text), ['payment_methods', 'payment_proof'], true) && preg_match('/\b(?:price|prices|stock|stocks|specs|specifications)\b/u', $text) === 1))) {
             $branchOnly = preg_match('/\b(?:branch|branches|store|brach)\b/u', $text) === 1
@@ -165,7 +170,8 @@ class ClassifyChatbotInquiry
         if (preg_match('/\b(?:delivery fee|delivery fees|shipping fee|shipping cost|delivery cost|delivery time|delivery estimate|estimated delivery|delivery eta)\b/u', $text) === 1) {
             return 'delivery_quote';
         }
-        if (preg_match('/\b(?:payment|paymnt|pay|cash|card|gcash|maya|paymongo|qr ph|qrph|bank transfer|online banking)\b/u', $text) === 1) {
+        $paymentText = preg_replace(self::HARDWARE_CARD, ' ', $text) ?? $text;
+        if (preg_match('/\b(?:payment|paymnt|pay|cash|card|gcash|maya|paymongo|qr ph|qrph|bank transfer|online banking)\b/u', $paymentText) === 1) {
             return preg_match('/\b(?:proof|proofs|verify|verified|verifying|verification)\b/u', $text) === 1 ? 'payment_proof' : 'payment_methods';
         }
         if (preg_match('/\b(?:pick up|pickup|fulfillment|do you deliver|can you deliver|delivery (?:to|in)|deliver to|delivery options?|is delivery available|lalamove|delivry|choose.*delivery|delivery or pickup)\b/u', $text) === 1) {

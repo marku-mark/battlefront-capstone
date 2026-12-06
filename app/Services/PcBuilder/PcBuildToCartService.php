@@ -113,7 +113,7 @@ class PcBuildToCartService
                 ];
             }
 
-            $validation = $this->compatibilityEngine->evaluate($components, (bool) config('pc-builder.strict_selection_enabled'));
+            $validation = $this->compatibilityEngine->evaluate($components, (bool) config('pc-builder.strict_selection_enabled'), fullChecks: true);
             if (! $validation['can_purchase']) {
                 throw ValidationException::withMessages(['build' => implode(' ', $validation['purchase_blockers'])]);
             }

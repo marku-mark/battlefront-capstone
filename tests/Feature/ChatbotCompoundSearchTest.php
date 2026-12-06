@@ -14,6 +14,124 @@ use App\Services\Chatbot\ChatbotMultipartResponse;
 use App\Services\Chatbot\ModelLedChatbot;
 use Illuminate\Support\Facades\Http;
 
+test('ambiguous CPU asks before search and the original budget follows the selected type', function (bool $mobile) {
+    config(['ai_integration.enabled' => false, 'scout.driver' => 'null']);
+    $desktops = Category::factory()->create(['name' => 'Laptops & Desktops']);
+    $desktop = Product::factory()->available()->for($desktops)->create(['name' => 'CPU SURPLUS HP EliteDesk SFF', 'price' => 4000, 'discount_price' => null]);
+    $mini = Product::factory()->available()->for($desktops)->create(['name' => 'MINI PC Dell D10U', 'price' => 4500, 'discount_price' => null]);
+    $allInOne = Product::factory()->available()->for($desktops)->create(['name' => 'ALL-IN-ONE PC Atlas', 'price' => 4500, 'discount_price' => null]);
+    Product::factory()->available()->for($desktops)->create(['name' => 'CPU SURPLUS Orion', 'price' => 5000, 'discount_price' => null]);
+    Product::factory()->available()->for(Category::factory()->create(['name' => 'Processor']))->create(['name' => 'AMD Processor', 'price' => 2000]);
+    $path = $mobile ? '/api/v1/chatbot' : '/chatbot';
+    $prefix = $mobile ? 'data.' : '';
+    if (! $mobile) {
+        $this->withSession([])->withCredentials()->withCookie(config('session.cookie'), session()->getId());
+    }
+    $reply = $this->postJson($path, ['message' => 'Do you also have CPU under PHP 5000?'])->assertOk()
+        ->assertJsonPath($prefix.'presentation.clarification', true);
+    $payload = $mobile
+        ? ['message' => 'Desktop system unit', 'choice_token' => $reply->json($prefix.'presentation.choice_context')]
+        : ['message' => 'system unit', 'context_token' => $reply->json($prefix.'context_token')];
+    $selected = $this->postJson($path, $payload)->assertOk();
+
+    expect(array_column($selected->json($prefix.'presentation.products'), 'id'))->toBe([$desktop->id]);
+    expect(app(ProductCatalogRepository::class)->chatbotSemanticMatches([$mini->id, $allInOne->id, $desktop->id], 'system unit')->modelKeys())
+        ->toBe([$desktop->id]);
+    Http::assertNothingSent();
+})->with([false, true]);
+
+test('a processor choice and explicit processor wording return chips after browsing other products', function () {
+    config(['ai_integration.enabled' => false, 'scout.driver' => 'null']);
+    $monitor = Product::factory()->available()->for(Category::factory()->create(['name' => 'Monitor']))->create(['name' => 'Atlas Monitor']);
+    $ram = Product::factory()->available()->for(Category::factory()->create(['name' => 'RAM']))->create(['name' => 'Atlas RAM']);
+    $processor = Product::factory()->available()->for(Category::factory()->create(['name' => 'Processor']))->create(['name' => 'Atlas Processor']);
+    $desktop = Product::factory()->available()->for(Category::factory()->create(['name' => 'Laptops & Desktops']))
+        ->create(['name' => 'CPU Surplus Atlas Desktop']);
+    $chat = app(ChatbotConversation::class);
+
+    $opening = $chat->respond('Hi, do you have monitor and RAM right now?', null, null, 'processor-transcript');
+    $sections = $opening['presentation']['sections'];
+    expect(array_map(fn (array $section): array => array_column($section['products'], 'id'), $sections))->toBe([[$monitor->id], [$ram->id]]);
+    expect(array_map(fn (array $section): string => collect($section['actions'])->firstWhere('kind', 'catalog')['label'], $sections))
+        ->toBe(['Browse Monitors', 'Browse RAM']);
+    expect(array_column($opening['presentation']['actions'], 'kind'))->not->toContain('catalog');
+
+    $question = $chat->respond('Do you also have CPU?', null, $opening['context_token'], 'processor-transcript');
+    expect($question['presentation']['clarification'])->toBeTrue();
+    expect(array_column($question['presentation']['choices'], 'question'))->toBe(['Processor', 'Desktop system unit']);
+    expect($question['presentation']['actions'])->toBe([]);
+    $system = $chat->respond('System unit', null, $question['context_token'], 'processor-transcript');
+    expect(array_column($system['presentation']['products'], 'id'))->toBe([$desktop->id]);
+    $processorQuestion = $chat->respond('Do you have processor?', null, $system['context_token'], 'processor-transcript');
+    expect(array_column($processorQuestion['presentation']['products'], 'id'))->toBe([$processor->id]);
+    expect($processorQuestion['presentation']['clarification'])->toBeFalse();
+
+    foreach (['processor', 'processor chip'] as $wording) {
+        $reply = $chat->respond($wording, null, $question['context_token'], 'processor-transcript');
+        expect(array_column($reply['presentation']['products'], 'id'))->toBe([$processor->id]);
+        expect($reply['presentation']['clarification'])->toBeFalse();
+    }
+    $fresh = $chat->respond('processor chip', null, null, 'processor-transcript');
+    expect(array_column($fresh['presentation']['products'], 'id'))->toBe([$processor->id]);
+    Http::assertNothingSent();
+});
+
+test('similar explicit catalog queries return the right inventory instead of payment guidance or unrelated devices', function () {
+    config(['ai_integration.enabled' => false, 'scout.driver' => 'null']);
+    $graphics = Product::factory()->available()->for(Category::factory()->create(['name' => 'Graphics Card']))->create(['name' => 'Atlas Graphics Card']);
+    $security = Category::factory()->create(['name' => 'CCTV & Security']);
+    $card = Product::factory()->available()->for($security)->create(['name' => 'SD CARD HIK-SEMI SURVEILLANCE']);
+    $drive = Product::factory()->available()->for($security)->create(['name' => 'SURVEILLANCE HDD SEAGATE SKYHAWK']);
+    $cooling = Category::factory()->create(['name' => 'Cooling Components']);
+    $cooler = Product::factory()->available()->for($cooling)->create(['name' => 'CPU RADIATOR WATER-COOLING ASTROBEAT']);
+    Product::factory()->available()->for($cooling)->create(['name' => 'CPU FAN KEYTECH']);
+    Product::factory()->available()->for(Category::factory()->create(['name' => 'Storage']))->create(['name' => 'HDD WD BLUE']);
+
+    foreach (['graphics card' => $graphics, 'memory card' => $card, 'surveillance hard drive' => $drive, 'liquid cooler' => $cooler] as $query => $product) {
+        $reply = app(ChatbotConversation::class)->respond($query, null, null, 'collision-audit');
+        expect(array_column($reply['presentation']['products'], 'id'))->toBe([$product->id]);
+        expect($reply['message'])->not->toContain('Pickup orders support');
+    }
+    $payment = $this->postJson('/api/v1/chatbot', ['message' => 'Can I pay for a graphics card with a credit card?'])->assertOk();
+    expect($payment->json('data.message'))->toContain('Pickup orders support');
+    Http::assertNothingSent();
+});
+
+test('a compound CPU choice leaves the other catalog section answered', function () {
+    $board = Product::factory()->available()->for(Category::factory()->create(['name' => 'Monitor']))->create(['name' => 'Atlas Monitor']);
+    $processor = Product::factory()->available()->for(Category::factory()->create(['name' => 'Processor']))->create(['name' => 'Atlas Processor']);
+    $first = $this->postJson('/api/v1/chatbot', ['message' => 'CPU and monitor'])->assertOk()
+        ->assertJsonPath('data.presentation.sections.0.clarification', true)
+        ->assertJsonPath('data.presentation.sections.1.products.0.id', $board->id);
+    $notice = $this->postJson('/api/v1/chatbot', [
+        'message' => 'Processor', 'choice_token' => $first->json('data.presentation.sections.0.choice_context'),
+    ])->assertOk()->assertJsonCount(1, 'data.presentation.sections');
+    $notice->assertJsonPath('data.presentation.sections.0.products.0.id', $processor->id);
+});
+
+test('AIO and Wi-Fi adapter queries exclude the adjacent types', function () {
+    $desktop = Product::factory()->available()->for(Category::factory()->create(['name' => 'Laptops & Desktops']))
+        ->create(['name' => 'ALL-IN-ONE PC NVISION BAREBONE']);
+    $cooler = Product::factory()->available()->for(Category::factory()->create(['name' => 'Cooling Components']))
+        ->create(['name' => 'CPU RADIATOR WATER-COOLING ASTROBEAT']);
+    $networking = Category::factory()->create(['name' => 'Networking']);
+    $wifi = Product::factory()->available()->for($networking)->create(['name' => 'Comfast WiFi Dongle']);
+    Product::factory()->available()->for($networking)->create(['name' => 'JINHUA Bluetooth Adapter']);
+    Product::factory()->available()->for($networking)->create(['name' => 'Adaptor for modem 12V']);
+    $chat = app(ChatbotConversation::class);
+    $first = $chat->respond('AIO?', null, null, 'hardware-types');
+    expect($first['presentation']['clarification'])->toBeTrue();
+    $pc = $chat->respond('All-in-one computer', null, $first['context_token'], 'hardware-types');
+    expect(array_column($pc['presentation']['products'], 'id'))->toBe([$desktop->id]);
+    $explicit = $chat->respond('all-in-one PC', null, null, 'hardware-types');
+    expect(array_column($explicit['presentation']['products'], 'id'))->toBe([$desktop->id]);
+    expect($pc['presentation']['products'][0]['notice'])->toContain('Confirm the missing parts');
+    $liquid = $chat->respond('Liquid CPU cooler', null, $first['context_token'], 'hardware-types');
+    expect(array_column($liquid['presentation']['products'], 'id'))->toBe([$cooler->id]);
+    $adapter = $chat->respond('Wi-Fi adapter', null, null, 'hardware-types');
+    expect(array_column($adapter['presentation']['products'], 'id'))->toBe([$wifi->id]);
+});
+
 test('a new two product request after RAM budget refinements searches both clauses independently', function (bool $mobile, string $question) {
     config(['ai_integration.enabled' => false, 'scout.driver' => 'null']);
     $memory = Category::factory()->create(['name' => 'RAM']);

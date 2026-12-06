@@ -35,7 +35,7 @@ class CompatibilityEngine
      *     findings: list<array{rule: string, status: string, component_keys: list<string>, message: string, scope: string}>
      * }
      */
-    public function evaluate(array $components, bool $strictSelection = false): array
+    public function evaluate(array $components, bool $strictSelection = false, bool $fullChecks = false): array
     {
         $groups = [];
         $findings = [];
@@ -154,11 +154,11 @@ class CompatibilityEngine
         $this->checkMotherboardCase($findings, $motherboard, $case);
         $this->checkGraphicsCards($findings, $groups, $motherboard, $case);
         $this->checkStorage($findings, $groups, $motherboard);
-        $estimatedPower = $this->checkPower($findings, $groups, $powerSupply, $strictSelection);
+        $estimatedPower = $this->checkPower($findings, $groups, $powerSupply, $strictSelection || $fullChecks);
         $this->checkPowerSupplyCase($findings, $powerSupply, $case);
         $this->checkFans($findings, $groups, $motherboard, $case);
         $this->checkPeripheralConnections($findings, $groups, $motherboard);
-        if ($strictSelection) {
+        if ($strictSelection || $fullChecks) {
             foreach ($groups['cooler'] ?? [] as $cooler) {
                 if (($cooler['specifications']['radiator_size_mm'] ?? 0) > 0) {
                     if ($case !== null && ($groups['graphics_card'] ?? []) !== []) {
@@ -829,7 +829,13 @@ class CompatibilityEngine
 
         $capacity = $powerSupply['specifications']['continuous_power_w'] ?? null;
         if ($hasUnknownLoad || ! is_numeric($capacity)) {
-            $findings[] = $this->unknown('power.capacity', array_column($groups['power_supply'] ?? [], 'key'), 'The system load or continuous PSU capacity is incomplete; no power estimate can be confirmed.');
+            $powerKeys = array_column($groups['power_supply'] ?? [], 'key');
+            $findings[] = is_numeric($capacity) && $load > (float) $capacity
+                ? $this->finding('power.capacity', 'incompatible', $powerKeys, 'Known component draw already exceeds the continuous PSU rating.')
+                : $this->unknown('power.capacity', $powerKeys, 'The system load or continuous PSU capacity is incomplete; no power estimate can be confirmed.');
+            if ($strictSelection) {
+                $this->checkPowerConnectors($findings, $groups, $powerSupply, includeMotherboard: true);
+            }
 
             return null;
         }
@@ -843,11 +849,17 @@ class CompatibilityEngine
         }
         $findings[] = $this->finding(
             'power.capacity',
-            $adequate ? 'compatible' : 'warning',
+            match (true) {
+                $adequate => 'compatible',
+                $load > (float) $capacity => 'incompatible',
+                default => 'warning',
+            },
             [...$componentKeys, $powerSupply['key']],
-            $adequate
-                ? "Estimated sustained component draw is {$estimated} W; the PSU meets the current 20% headroom estimate."
-                : "Estimated sustained component draw is {$estimated} W. A PSU rated at least {$requiredCapacity} W is suggested by the current headroom estimate.",
+            match (true) {
+                $adequate => "Estimated sustained component draw is {$estimated} W; the PSU meets the current 20% headroom estimate.",
+                $load > (float) $capacity => "Estimated sustained component draw is {$estimated} W, above the continuous PSU rating.",
+                default => "Estimated sustained component draw is {$estimated} W. A PSU rated at least {$requiredCapacity} W is suggested by the current headroom estimate.",
+            },
         );
 
         $graphicsCards = $groups['graphics_card'] ?? [];
@@ -881,9 +893,21 @@ class CompatibilityEngine
             }
         }
 
+        $this->checkPowerConnectors($findings, $groups, $powerSupply, $strictSelection);
+
+        return $estimated;
+    }
+
+    /**
+     * @param  list<array{rule: string, status: string, component_keys: list<string>, message: string}>  $findings
+     * @param  array<string, list<array<string, mixed>>>  $groups
+     * @param  array<string, mixed>  $powerSupply
+     */
+    private function checkPowerConnectors(array &$findings, array $groups, array $powerSupply, bool $includeMotherboard): void
+    {
         $requiredConnectors = [];
         $connectorKeys = [];
-        foreach ([...($groups['processor'] ?? []), ...($groups['graphics_card'] ?? []), ...($strictSelection ? ($groups['motherboard'] ?? []) : [])] as $component) {
+        foreach ([...($groups['processor'] ?? []), ...($groups['graphics_card'] ?? []), ...($includeMotherboard ? ($groups['motherboard'] ?? []) : [])] as $component) {
             $connectorKeys[] = $component['key'];
             $connectors = $component['specifications']['required_power_connectors'] ?? null;
             if (! is_array($connectors)) {
@@ -916,8 +940,6 @@ class CompatibilityEngine
                 $missing === [] ? 'The PSU lists the required CPU and graphics power connectors.' : 'The PSU does not list enough compatible connectors: '.implode(', ', $missing).'.',
             );
         }
-
-        return $estimated;
     }
 
     /** @param list<array{rule: string, status: string, component_keys: list<string>, message: string}> $findings

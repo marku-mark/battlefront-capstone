@@ -42,7 +42,7 @@ test('CPU inquiries resolve processors and preserve accessory and model names', 
     $category = Category::factory()->create(['name' => 'Processor']);
     $product = Product::factory()->for($category)->available()->create(['name' => 'AMD Ryzen 5 5600', 'price' => '5000.00', 'discount_price' => null]);
     ChatbotResponseAgent::fake(fn () => throw new AiException)->preventStrayPrompts();
-    $result = app(ChatbotConversation::class)->respond('price of CPU', null, null, 'processor-alias');
+    $result = app(ChatbotConversation::class)->respond('price of processor', null, null, 'processor-alias');
     expect($result['message'])->toContain('AMD Ryzen 5 5600', 'PHP 5,000.00')
         ->and($result['presentation']['products'][0]['id'])->toBe($product->id);
 });

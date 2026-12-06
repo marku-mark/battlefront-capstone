@@ -2,6 +2,7 @@
 
 namespace App\Services\Chatbot;
 
+use App\Actions\Chatbot\CategorizeChatbotQuery;
 use App\Actions\Chatbot\ClassifyChatbotInquiry;
 use App\Actions\Chatbot\Context\ResolveChatbotRuleGuidance;
 use App\Actions\Chatbot\Context\ResolveFaqContext;
@@ -25,7 +26,8 @@ class ModelLedChatbot
             return false;
         }
         $boundary = app(ClassifyChatbotInquiry::class);
-        if ($boundary->isPrivateSupport($message)) {
+        if ($boundary->isPrivateSupport($message) || $boundary->containsSensitiveInput($message)
+            || app(CategorizeChatbotQuery::class)->isOffScopeCommand($message)) {
             return false;
         }
         $canonical = $this->language->canonical($message);
@@ -34,30 +36,35 @@ class ModelLedChatbot
             && array_all(array_keys($routing['choices']), fn (string $topic): bool => $topic === 'faq' || str_starts_with($topic, 'faq:'))) {
             return false;
         }
-        if (config('ai_integration.multipart') && array_any($this->language->clauses($message), fn (string $clause): bool => $boundary->execute($clause)['category'] === ChatbotQueryCategory::Order)) {
-            return false;
-        }
-        if (config('ai_integration.multipart') && preg_match('/[?;]\s*\S|\R|\b(?:and|at|kag|ug|og|pati|tsaka)\b|,(?!\d)|&/iu', trim($message)) === 1) {
-            return ! $boundary->containsSensitiveInput($message)
-                && $boundary->execute($message)['category'] !== ChatbotQueryCategory::Order
-                && preg_match('/\bbf[\s\W_]*\d+\b/iu', $message) !== 1;
-        }
+        $multipart = config('ai_integration.multipart')
+            && preg_match('/[?;]\s*\S|\R|\b(?:and|at|kag|ug|og|pati|tsaka)\b|,(?!\d)|&/iu', trim($message)) === 1;
         $branchCatalog = app(ChatbotBranchAvailability::class)->supports($message, $state)
             || in_array($state['pending_catalog']['reason'] ?? null, ['unknown_branch', 'ambiguous_branch'], true);
-        if (config('ai_integration.full_catalog_pipeline') && ! $branchCatalog && in_array($boundary->execute($message)['category'], [ChatbotQueryCategory::Faq, ChatbotQueryCategory::Store, ChatbotQueryCategory::Order], true)) {
+        if (config('ai_integration.full_catalog_pipeline') && ! $branchCatalog && ! $multipart
+            && in_array($routing['category'], [ChatbotQueryCategory::Faq, ChatbotQueryCategory::Store], true)) {
             return false;
         }
         if (config('ai_integration.full_catalog_pipeline') && preg_match('/^(?:hi|hello|hey|thanks|thank you)[.!?]*$/iu', trim($message))) {
             return false;
         }
         $catalog = app(CatalogSearchIntent::class)->resolve(trim($canonical, " \t\n\r\0\x0B?.!"));
-        if (! $branchCatalog && $boundary->execute($message)['category'] === ChatbotQueryCategory::Store) {
+        if (! $branchCatalog && ! $multipart && $routing['category'] === ChatbotQueryCategory::Store) {
             return false;
         }
 
-        return ! $boundary->containsSensitiveInput($message)
-            && $boundary->execute($message)['category'] !== ChatbotQueryCategory::Order
-            && preg_match('/\bbf[\s\W_]*\d+\b/iu', $message) !== 1;
+        return $branchCatalog || $catalog !== null || $routing['category'] === ChatbotQueryCategory::Product
+            || $this->language->classifierCandidate($message)
+            || ($multipart && array_any($this->language->clauses($message), fn (string $clause): bool => (
+                in_array($boundary->execute($clause)['category'], [ChatbotQueryCategory::Product, ChatbotQueryCategory::Store], true)
+                || app(CatalogSearchIntent::class)->resolve($this->language->canonical($clause)) !== null
+            )))
+            || preg_match('/\b(?:replacement|alternative) for (?:this|that|the) (?:part|component|product)\b/iu', $canonical) === 1
+            || app(ChatbotBranchAvailability::class)->shoppingDialogueIntent($message) !== null
+            || app(ResolveProductContext::class)->namesProduct($message)
+            || (($state['active'] ?? null) === 'product' && (
+                isset($state['pending_clarification']) || isset($state['pending_catalog'])
+                || preg_match('/\b(?:it|that|those|previous|cheaper|first|second|third|under|below|kanina|ganiha|kagina|kanang|yung)\b/iu', $canonical) === 1
+            ));
     }
 
     /** @param array<string, mixed> $state
@@ -97,9 +104,13 @@ class ModelLedChatbot
             $publicConstraints = app(PublicChatbotQuery::class)->rememberedConstraints($state['model_constraints'] ?? []);
             $public = ['language' => $language, 'language_preference' => $state['language_preference'] ?? null, 'products' => $publicProducts, 'constraints' => $publicConstraints];
             $intent = $this->resolvePendingCpuClarification($message, $state);
+            unset($state['pending_clarification']);
             if ($intent === null) {
-                unset($state['pending_clarification']);
                 $intent = $this->ai->understand($message, $public, requiresReviewedDraft: (int) config('ai_integration.gemini.max_calls', 3) >= 3);
+            }
+            if (($intent['clarification'] ?? null) === 'cpu_meaning'
+                && ($processor = app(ChatbotCatalogMeaning::class)->explicitProcessor($message)) !== null) {
+                $intent = [...$intent, ...$processor, 'parts' => [], 'parts_overflow' => false];
             }
             if (($intent['clarification'] ?? null) === 'missing_details'
                 && in_array($intent['intent'], ['discovery', 'recommendation'], true)) {
@@ -109,11 +120,6 @@ class ModelLedChatbot
                     && ($identified = app(ChatbotBranchAvailability::class)->shoppingDialogueIntent($message)) !== null) {
                     $intent = [...$intent, ...$identified, 'shopping_goal' => 'recommend'];
                 }
-            }
-            if (($intent['clarification'] ?? null) === 'cpu_meaning'
-                && (app(CatalogSearchIntent::class)->resolve(trim($this->language->canonical($message), ' ?.!'))['category'] ?? null) === 'Processor') {
-                $intent = [...$intent, 'outcome' => 'supported', 'intent' => 'discovery', 'category_key' => 'processor',
-                    'search_query' => 'processor', 'clarification' => 'none'];
             }
             $catalog = app(CatalogSearchIntent::class);
             $requested = trim($this->language->withoutStockTiming($this->language->canonical($message)), ' ?.!');
@@ -205,7 +211,7 @@ class ModelLedChatbot
                         unset($state['pending_clarification']);
                     }
                     $text = $intent['clarification'] === 'cpu_meaning'
-                        ? 'By CPU, do you mean a processor or a complete desktop system unit?'
+                        ? app(ChatbotCatalogMeaning::class)->question('cpu')
                         : 'Please provide a product name or model, or clarify your Battlefront question.';
                 } elseif ($intent['intent'] === 'private') {
                     $category = ChatbotQueryCategory::Order;
@@ -299,6 +305,11 @@ class ModelLedChatbot
             }
             $result = ['category' => $category, 'message' => $text, 'source' => $source];
             $presentation = app(ChatbotPresentation::class)->build($result, $context, $message, $customer, $language);
+            if (($intent['clarification'] ?? null) === 'cpu_meaning') {
+                $presentation['clarification'] = true;
+                $presentation['actions'] = [];
+                $presentation['choices'] = app(ChatbotCatalogMeaning::class)->choices('cpu', $language);
+            }
             if (in_array($intent['clarification'] ?? null, ['missing_reference'], true)
                 || in_array($context['clarification_code'] ?? null, ['identify_product', 'identify_alternative_anchor'], true)) {
                 $presentation['clarification'] = true;
@@ -318,12 +329,18 @@ class ModelLedChatbot
     private function catalog(string $message, array $intent, array $state): array
     {
         if ($intent['intent'] === 'compatibility') {
+            if (! config('ai_integration.advice_enabled')) {
+                return ['clarification' => ChatbotCatalogAdvice::COMPATIBILITY_UNAVAILABLE];
+            }
+
             $selection = app(ChatbotCatalogSelection::class)->select($message, $intent, $state);
             if (isset($selection['clarification'])) {
                 return $selection;
             }
 
-            return app(ChatbotCatalogAdvice::class)->answer('compatible '.implode(' and ', array_column($selection['products'], 'name')))['context'];
+            $answer = app(ChatbotCatalogAdvice::class)->compatibilityAnswer(implode(' and ', array_column($selection['products'], 'name')));
+
+            return $answer['context'] ?: ['clarification' => $answer['message']];
         }
 
         return app(ChatbotCatalogSelection::class)->select($message, $intent, $state);
@@ -340,7 +357,7 @@ class ModelLedChatbot
 
         $answer = $this->language->normalized($message);
         $category = match (true) {
-            preg_match('/\A(?:(?:a|ang|the) )?processor\z/u', $answer) === 1 => 'processor',
+            preg_match('/\A(?:(?:a|ang|the) )?processor(?: chip)?\z/u', $answer) === 1 => 'processor',
             preg_match('/\A(?:(?:a|the|complete) )?(?:desktop|system unit|desktop system unit)\z/u', $answer) === 1 => 'desktop',
             default => null,
         };
@@ -353,7 +370,7 @@ class ModelLedChatbot
             'intent' => 'discovery',
             'language' => $state['language_preference'] ?? $state['language'] ?? 'en',
             'category_key' => $category,
-            'search_query' => $category === 'processor' ? 'processor' : 'desktop',
+            'search_query' => $category === 'processor' ? 'processor' : 'system unit',
             'product_mentions' => [],
             'attributes' => ['stock'],
             'sort' => 'relevance',

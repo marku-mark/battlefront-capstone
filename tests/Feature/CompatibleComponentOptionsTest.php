@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 test('options check candidates against selected parts and retain disabled reasons', function () {
+    config(['pc-builder.strict_selection_enabled' => true]);
     $cpu = optionProduct('processor');
     $compatible = optionProduct('motherboard');
     $conflict = optionProduct('motherboard', ['socket' => 'AM5']);
@@ -32,6 +33,7 @@ test('options check candidates against selected parts and retain disabled reason
 });
 
 test('an approved label with incomplete attributes or wrong model evidence is not selectable', function () {
+    config(['pc-builder.strict_selection_enabled' => true]);
     $cpu = optionProduct('processor', ['maximum_power_w' => null]);
     $this->postJson(route('pc-builder.options'), optionPayload('processor'))->assertOk()->assertJsonPath('products.0.selectable', false);
     $board = optionProduct('motherboard');
@@ -80,6 +82,7 @@ test('selection order does not bypass memory or cooler clearance checks', functi
 });
 
 test('fan choices require a verified mounting position and supported size before selection', function () {
+    config(['pc-builder.strict_selection_enabled' => true]);
     $case = optionProduct('case', ['fan_mounting_positions' => ['front'], 'fan_mounting_capacity' => ['front' => 2], 'fan_mounts' => [['position' => 'front', 'sizes_mm' => [120]]]]);
     $fan = optionProduct('fan');
     $payload = [...optionPayload('fan', [$case]), 'candidate_id' => $fan->id];
@@ -102,8 +105,9 @@ test('quantity proposals check shared slots and aggregate repeated SKU stock', f
     $board = optionProduct('motherboard');
     $memory = optionProduct('memory');
     $memory->inventory()->update(['quantity' => 5]);
-    $payload = [...optionPayload('memory', [$board, $memory]), 'quantity' => 3];
-    $this->postJson(route('pc-builder.options'), $payload)->assertOk()->assertJsonPath('products.0.selectable', false);
+    $payload = [...optionPayload('memory', [$board, $memory]), 'candidate_id' => $memory->id, 'quantity' => 3];
+    $this->postJson(route('pc-builder.options'), $payload)->assertOk()->assertJsonPath('products.0.selectable', false)
+        ->assertJsonPath('products.0.selection_status', 'incompatible');
     $stringPayload = [...optionPayload('memory', [$board, $memory]), 'candidate_id' => (string) $memory->id];
     $stringPayload['components'][1]['product_id'] = (string) $memory->id;
     $stringPayload['components'][1]['quantity'] = '1';
@@ -111,7 +115,11 @@ test('quantity proposals check shared slots and aggregate repeated SKU stock', f
     $memory->inventory()->update(['quantity' => 1]);
     $this->postJson(route('pc-builder.options'), optionPayload('memory', [$board, $memory]))->assertOk()->assertJsonPath('products.0.selectable', false);
     $fastMemory = optionProduct('memory', ['speed_mts' => 4000]);
-    $this->postJson(route('pc-builder.options'), [...optionPayload('memory', [$board]), 'candidate_id' => $fastMemory->id])->assertOk()->assertJsonPath('products.0.selectable', false);
+    $speedCheck = [...optionPayload('memory', [$board]), 'candidate_id' => $fastMemory->id];
+    $this->postJson(route('pc-builder.options'), $speedCheck)->assertOk()
+        ->assertJsonPath('products.0.selectable', true)->assertJsonPath('products.0.selection_status', 'warning');
+    config(['pc-builder.strict_selection_enabled' => true]);
+    $this->postJson(route('pc-builder.options'), $speedCheck)->assertOk()->assertJsonPath('products.0.selectable', false);
 });
 
 test('options reject browser supplied specifications and support mobile guest contracts', function () {

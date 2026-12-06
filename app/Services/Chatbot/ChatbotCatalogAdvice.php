@@ -12,6 +12,8 @@ use App\Services\PcBuilder\CompatibilityEngine;
 
 class ChatbotCatalogAdvice
 {
+    public const COMPATIBILITY_UNAVAILABLE = 'For component compatibility, use the compatibility results in PC Builder.';
+
     public function __construct(
         private ResolveProductContext $products,
         private CompatibilityEngine $compatibility,
@@ -25,13 +27,19 @@ class ChatbotCatalogAdvice
             && preg_match('/\b(?:compatible|compatibility|work with|fit with|recommend|suggest|budget|affordable|barato|similar to|alternatives? to|help me choose|should i buy|which should i get|best for)\b/iu', $this->language->canonical($message)) === 1;
     }
 
+    public function asksForCompatibility(string $message): bool
+    {
+        return ! $this->language->isPcBuilderHelp($message)
+            && preg_match('/\b(?:compatible|compatibility|work with|fit with)\b/iu', $this->language->canonical($message)) === 1;
+    }
+
     /** @param array<string, list<int>> $references
      * @return array{message: string, context: array<string, mixed>}
      */
     public function answer(string $message, array $references = []): array
     {
         $query = $this->language->canonical($message);
-        if (preg_match('/\b(?:compatible|compatibility|work with|fit with)\b/iu', $query) === 1) {
+        if ($this->asksForCompatibility($message)) {
             return $this->compatibilityAnswer($message, $references);
         }
         $price = app(ChatbotPriceIntent::class)->resolve($query);
@@ -123,8 +131,12 @@ class ChatbotCatalogAdvice
     /** @param array<string, list<int>> $references
      * @return array{message: string, context: array<string, mixed>}
      */
-    private function compatibilityAnswer(string $message, array $references): array
+    public function compatibilityAnswer(string $message, array $references = []): array
     {
+        if (! config('ai_integration.advice_enabled')) {
+            return ['message' => self::COMPATIBILITY_UNAVAILABLE, 'context' => ['clarification' => self::COMPATIBILITY_UNAVAILABLE]];
+        }
+
         $products = Product::query()->customerEligible()
             ->whereRaw('INSTR(LOWER(?), LOWER(name)) > 0', [$message])
             ->with(['componentProfile.currentApprovedRevision', 'inventory', 'category', 'tags'])->orderBy('id')->limit(9)->get();

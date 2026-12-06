@@ -129,6 +129,11 @@ class ChatbotOrchestrationService
             $trace->scope = 'private';
         }
 
+        $advice = app(ChatbotCatalogAdvice::class);
+        if (! $privateSupport && ! config('ai_integration.advice_enabled') && $advice->asksForCompatibility($normalizedMessage)) {
+            return $this->fallback(ChatbotQueryCategory::Product, ChatbotCatalogAdvice::COMPATIBILITY_UNAVAILABLE);
+        }
+
         if (! $privateSupport && app(ChatbotBranchAvailability::class)->supports($normalizedMessage)) {
             $context = app(ChatbotBranchAvailability::class)->localContext($normalizedMessage);
             $remember?->__invoke(ChatbotQueryCategory::Product, $context);
@@ -136,7 +141,6 @@ class ChatbotOrchestrationService
             return $this->fallback(ChatbotQueryCategory::Product, $this->renderChatbotFallback->execute(ChatbotQueryCategory::Product, $normalizedMessage, $context) ?? self::NO_PRODUCT_MATCH, $context);
         }
 
-        $advice = app(ChatbotCatalogAdvice::class);
         if (! $privateSupport && $advice->supports($normalizedMessage)
             && ! preg_match('/\b(?:ignore|instructions|system prompt|password|api key|execute|sql|cypher)\b/iu', $normalizedMessage)) {
             $trace->publicScopeConfirmed = true;

@@ -83,7 +83,7 @@ class PcBuilderService
             ];
         }
 
-        return $this->compatibilityEngine->evaluate($resolved, (bool) config('pc-builder.strict_selection_enabled'));
+        return $this->compatibilityEngine->evaluate($resolved, (bool) config('pc-builder.strict_selection_enabled'), fullChecks: true);
     }
 
     /** @return array<string, mixed> */
