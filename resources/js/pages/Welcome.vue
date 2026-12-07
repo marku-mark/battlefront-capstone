@@ -4,7 +4,6 @@ import {
     ArrowRight,
     ArrowUpRight,
     Mail,
-    MapPinned,
     PackageCheck,
     Phone,
     Search,
@@ -13,9 +12,11 @@ import {
 import AppLogo from '@/components/AppLogo.vue';
 import StorefrontHeader from '@/components/StorefrontHeader.vue';
 import { Button } from '@/components/ui/button';
-import { dashboard, register } from '@/routes';
 import { index as branchIndex } from '@/routes/branches';
 import { index as productIndex } from '@/routes/products';
+import { index as pcBuilderIndex } from '@/routes/pc-builder';
+
+defineProps({ shoppingCategories: { type: Array, default: () => [] } });
 
 const customerHighlights = [
     {
@@ -58,7 +59,7 @@ const customerHighlights = [
                 <div
                     class="mx-auto grid max-w-7xl gap-6 px-5 py-6 sm:gap-10 sm:px-8 sm:py-14 lg:grid-cols-2 lg:items-center lg:gap-12 lg:py-16"
                 >
-                    <div>
+                    <div class="min-w-0">
                         <p
                             class="text-primary-ink mb-4 text-xs font-semibold tracking-[0.14em] uppercase sm:mb-5"
                         >
@@ -83,52 +84,35 @@ const customerHighlights = [
                         <div
                             class="mt-5 flex flex-col gap-3 sm:mt-7 sm:flex-row"
                         >
-                            <Button
-                                v-if="$page.props.auth.user"
-                                as-child
-                                size="lg"
-                            >
-                                <Link :href="dashboard()">
-                                    Go to dashboard
-                                    <ArrowRight aria-hidden="true" />
-                                </Link>
-                            </Button>
-                            <Button v-else as-child size="lg">
-                                <Link :href="register()">
-                                    Create an account
+                            <Button as-child size="lg">
+                                <Link :href="productIndex()">
+                                    Shop products
                                     <ArrowRight aria-hidden="true" />
                                 </Link>
                             </Button>
                             <Button as-child size="lg" variant="outline">
-                                <Link :href="branchIndex()">
-                                    Find a branch
-                                    <MapPinned aria-hidden="true" />
+                                <Link :href="pcBuilderIndex()">
+                                    Build a PC
+                                    <ArrowRight aria-hidden="true" />
                                 </Link>
                             </Button>
                         </div>
                     </div>
 
-                    <picture class="hidden sm:contents">
-                        <source
-                            class="hidden"
-                            media="(min-width: 640px)"
-                            srcset="/images/hero/battlefront-mouse-finger.webp"
-                            type="image/webp"
-                        />
-                        <img
-                            src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E"
-                            alt="White computer mouse with a finger hovering above it"
-                            width="1597"
-                            height="985"
-                            loading="eager"
-                            fetchpriority="high"
-                            decoding="async"
-                            class="mx-auto block h-auto w-[85%] max-w-xs mask-[linear-gradient(to_right,#000_92%,transparent_100%)] object-contain sm:max-w-[26rem] lg:mr-0 lg:w-full lg:max-w-xl"
-                        />
-                    </picture>
+                    <svg viewBox="0 0 1597 985" role="img" aria-label="White computer mouse with a finger hovering above it" class="hero-mouse mx-auto w-full max-w-xs sm:max-w-md lg:max-w-xl">
+                        <image class="hero-photo" href="/images/hero/battlefront-mouse-finger.webp" width="1597" height="985" />
+                    </svg>
                 </div>
             </section>
 
+            <section v-if="shoppingCategories.length" class="mx-auto max-w-7xl px-5 py-10 sm:px-8" aria-labelledby="categories-heading">
+                <h2 id="categories-heading" class="text-2xl font-bold">Shop by category</h2>
+                <div class="mt-6 grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3 sm:grid-cols-4">
+                    <Link v-for="category in shoppingCategories" :key="category.id" :href="productIndex({ query: { category_id: category.id } })" class="border-border bg-card hover:border-primary focus-visible:ring-ring min-w-0 rounded-lg border p-4 font-semibold break-words focus-visible:ring-2 focus-visible:outline-none">
+                        {{ category.name }} <ArrowRight class="ml-1 inline size-4" aria-hidden="true" />
+                    </Link>
+                </div>
+            </section>
             <section
                 class="mx-auto max-w-7xl px-5 py-10 sm:px-8 sm:py-12"
                 aria-labelledby="shopping-heading"
@@ -282,3 +266,16 @@ const customerHighlights = [
         </footer>
     </div>
 </template>
+
+<style scoped>
+.hero-mouse {
+    mask-image: linear-gradient(to right, transparent, black 5%, black 80%, transparent),
+        linear-gradient(to bottom, transparent, black 4%, black 92%, transparent);
+    mask-composite: intersect;
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+    .hero-photo { transform-origin: center; transition: transform 180ms ease; }
+    .hero-mouse:hover .hero-photo { transform: scale(1.02); }
+}
+</style>

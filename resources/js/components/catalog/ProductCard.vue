@@ -73,12 +73,6 @@ const page = usePage();
                     >
                         {{ product.name }}
                     </h3>
-                    <p
-                        v-if="product.description"
-                        class="text-muted-foreground mt-2 hidden text-sm leading-6 sm:line-clamp-2"
-                    >
-                        {{ product.description }}
-                    </p>
                 </div>
 
                 <div class="mt-auto flex flex-col gap-3">

@@ -66,7 +66,7 @@ const activeType = ref('processor');
 const pickerOpen = ref(false);
 const pickerTrigger = ref(null);
 const savedOpen = ref(false);
-const mobileSummaryOpen = ref(false);
+const mobileSummaryOpen = ref(true);
 const transferring = ref(false);
 const checking = ref(false);
 const selecting = ref(false);
@@ -1018,6 +1018,9 @@ function setFanMount(item, position) {
                         <p class="text-muted-foreground mt-1 text-sm">
                             Start with a processor, then work through your
                             build. * Required part
+                        </p>
+                        <p v-if="mode === 'simple' && requiredMissing.length" class="text-primary-ink mt-2 text-sm font-medium" role="status">
+                            Next required part: {{ componentLabels[requiredMissing[0]] }}
                         </p>
                     </div>
                     <div

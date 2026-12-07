@@ -301,7 +301,7 @@ class ChatbotPresentation
         }
 
         $opening = trim(substr($text, 0, $first));
-        $opening = preg_replace('/(?:^|(?<=[.!?])\s+)(?:Mao kini ang|Mao ni ang|These are|They are)\s*$/iu', '', $opening) ?? $opening;
+        $opening = preg_replace('/(?:^|(?<=[.!?])\s+)(?:Mao kini ang|Mao ni ang|These are|They are|Ang)\s*$/iu', '', $opening) ?? $opening;
 
         return preg_replace('/(?<=:)\s*(?:the|ang)$/iu', '', $opening) ?? $opening;
     }

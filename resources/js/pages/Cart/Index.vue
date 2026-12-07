@@ -228,7 +228,7 @@ defineOptions({
                         <p
                             class="text-primary-ink text-xs font-semibold tracking-widest uppercase"
                         >
-                            Current totals
+                            Selected items
                         </p>
                         <h2
                             id="cart-summary-heading"

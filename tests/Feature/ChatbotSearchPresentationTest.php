@@ -234,6 +234,21 @@ test('product name fields and explanatory price lines preserve their advice', fu
     expect($intro)->toBe("Check your available slots.\n\nPrice: Installation labor is separate.");
 });
 
+test('product cards do not leave an orphaned Hiligaynon article after the opening', function () {
+    $products = [
+        ['id' => 7, 'name' => 'BIOSTAR H610M Motherboard', 'price' => '3600.00', 'inventory' => ['status' => 'low_stock', 'quantity' => 1]],
+        ['id' => 8, 'name' => 'Biostar B450M Motherboard AM4', 'price' => '3200.00', 'inventory' => ['status' => 'low_stock', 'quantity' => 2]],
+    ];
+    $presentation = app(ChatbotPresentation::class)->build([
+        'category' => ChatbotQueryCategory::Product,
+        'source' => 'gemini',
+        'message' => 'May ara kami motherboard diri sa Sagay. Ang BIOSTAR H610M Motherboard (PHP 3,600.00) kag Biostar B450M Motherboard AM4 (PHP 3,200.00).',
+    ], ['products' => $products], 'ara pod mo motherboard?', null, 'hil');
+
+    expect($presentation['intro'])->toBe('May ara kami motherboard diri sa Sagay.');
+    expect(array_column($presentation['products'], 'name'))->toBe(array_column($products, 'name'));
+});
+
 test('availability openings leave repeated product names to their cards', function (string $language, string $summary, string $opening) {
     config(['ai_integration.localization_enabled' => true]);
     $products = [

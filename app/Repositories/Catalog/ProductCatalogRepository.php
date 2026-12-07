@@ -580,13 +580,7 @@ class ProductCatalogRepository
     public function filterOptions(): array
     {
         return [
-            'categories' => Category::query()
-                ->active()
-                ->whereIn('id', Product::query()->customerAvailable()->select('category_id'))
-                ->select(['id', 'name'])
-                ->orderBy('name')
-                ->orderBy('id')
-                ->get(),
+            'categories' => $this->availableCategories(),
             'brands' => Product::query()
                 ->customerAvailable()
                 ->whereNotNull('brand')
@@ -604,6 +598,17 @@ class ProductCatalogRepository
                 ->orderBy('id')
                 ->get(),
         ];
+    }
+
+    public function availableCategories(): Collection
+    {
+        return Category::query()
+            ->active()
+            ->whereIn('id', Product::query()->customerAvailable()->select('category_id'))
+            ->select(['id', 'name'])
+            ->orderBy('name')
+            ->orderBy('id')
+            ->get();
     }
 
     /**

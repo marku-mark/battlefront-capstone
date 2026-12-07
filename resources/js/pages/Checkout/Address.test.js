@@ -422,6 +422,50 @@ test('verified profile parts prefill checkout without copying the full profile i
     }
 });
 
+test('checkout error summary links to the affected sections', async () => {
+    const scope = Vue.effectScope();
+    try {
+        const render = scope.run(() =>
+            loadPage(true, {
+                recipient_name: 'Enter your name.',
+                fulfillment_method: 'Select fulfillment.',
+                delivery_barangay_code: 'Select a barangay.',
+                payment_method: 'Select a payment method.',
+            }).setup(checkoutProps(), { expose() {} }),
+        );
+        const html = await renderToString(render({}, []));
+
+        assert.match(html, /href="#recipient-name"[^>]*>Enter your name\./);
+        assert.match(html, /href="#fulfillment-heading"[^>]*>Select fulfillment\./);
+        assert.match(html, /href="#fulfillment-heading"[^>]*>Select a barangay\./);
+        assert.match(html, /href="#payment-heading"[^>]*>Select a payment method\./);
+    } finally {
+        scope.stop();
+    }
+});
+
+test('checkout focuses the error summary after a failed submission', async () => {
+    const scope = Vue.effectScope();
+    try {
+        const page = scope.run(() =>
+            loadPage().setup(checkoutProps(), { expose() {} }),
+        );
+        let focused = false;
+        page.errorSummary.value = {
+            focus: () => {
+                focused = true;
+            },
+        };
+
+        page.handleCheckoutError();
+        await Vue.nextTick();
+
+        assert.equal(focused, true);
+    } finally {
+        scope.stop();
+    }
+});
+
 test('checkout renders shared structured fields and errors, and pickup submits no delivery inputs', async () => {
     const scope = Vue.effectScope();
     try {

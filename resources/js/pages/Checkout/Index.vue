@@ -15,7 +15,7 @@ import {
     Truck,
     Upload,
 } from '@lucide/vue';
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { show as deliveryQuoteShow } from '@/routes/checkout/delivery-quote';
 import { store as storeOrder } from '@/actions/App/Http/Controllers/OrderController';
 import DeliveryAddressFields from '@/components/DeliveryAddressFields.vue';
@@ -52,6 +52,11 @@ const hostedPaymentMethod = ref(
 );
 const checkoutSubmissionKey = createUuid();
 let paymentWindow = null;
+const errorSummary = ref(null);
+function handleCheckoutError() {
+    paymentWindow?.close();
+    nextTick(() => errorSummary.value?.focus());
+}
 const paymentProofKey = ref(0);
 const deliveryAddress = ref({ ...props.deliveryAddressPrefill });
 const deliveryDestination = computed(
@@ -233,7 +238,7 @@ defineOptions({
                 :options="{
                     preserveScroll: true,
                     onSuccess: finishPaymentWindow,
-                    onError: () => paymentWindow?.close(),
+                    onError: handleCheckoutError,
                 }"
                 @submit="preparePaymentWindow"
                 class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem] xl:items-start"
@@ -265,6 +270,14 @@ defineOptions({
                     :value="hostedPaymentMethod"
                 />
                 <div class="grid gap-6">
+                    <div v-if="Object.keys(errors).length" ref="errorSummary" tabindex="-1" role="alert" class="border-destructive text-destructive rounded-lg border p-4">
+                        <p class="font-semibold">Review the following before placing your order</p>
+                        <ul class="mt-2 list-inside list-disc space-y-1 text-sm">
+                            <li v-for="(message, field) in errors" :key="field">
+                                <a :href="field === 'recipient_name' ? '#recipient-name' : field === 'contact_number' ? '#contact-number' : field === 'fulfillment_method' || field.startsWith('delivery_') ? '#fulfillment-heading' : field.includes('payment') ? '#payment-heading' : '#checkout-summary-heading'" class="underline">{{ message }}</a>
+                            </li>
+                        </ul>
+                    </div>
                     <Alert v-if="errors.cart" variant="destructive">
                         <AlertTitle>Your cart changed</AlertTitle>
                         <AlertDescription>{{ errors.cart }}</AlertDescription>
@@ -351,7 +364,7 @@ defineOptions({
                                 >
                                     Step 2
                                 </p>
-                                <h2 id="fulfillment-heading" class="font-bold">
+                                <h2 id="fulfillment-heading" tabindex="-1" class="font-bold">
                                     Fulfillment
                                 </h2>
                             </div>
@@ -824,7 +837,7 @@ defineOptions({
                                 >
                                     Step 3
                                 </p>
-                                <h2 id="payment-heading" class="font-bold">
+                                <h2 id="payment-heading" tabindex="-1" class="font-bold">
                                     Payment method
                                 </h2>
                             </div>
@@ -1160,6 +1173,7 @@ defineOptions({
                     </p>
                     <h2
                         id="checkout-summary-heading"
+                        tabindex="-1"
                         class="mt-2 text-xl font-bold"
                     >
                         Hardware summary

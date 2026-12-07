@@ -8,6 +8,24 @@ use App\Models\User;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia as Assert;
 
+test('homepage category shortcuts only show categories with available products', function () {
+    $processor = Category::factory()->create(['name' => 'Processors']);
+    $empty = Category::factory()->create(['name' => 'Empty category']);
+    Product::factory()->available()->for($processor)->create();
+    Product::factory()->for($empty)->create();
+
+    $this->get(route('home'))->assertInertia(fn (Assert $page) => $page
+        ->component('Welcome')
+        ->has('shoppingCategories', 1)
+        ->where('shoppingCategories.0.id', $processor->id));
+});
+
+test('homepage renders without category shortcuts when no products are available', function () {
+    $this->get(route('home'))->assertInertia(fn (Assert $page) => $page
+        ->component('Welcome')
+        ->has('shoppingCategories', 0));
+});
+
 test('guests can browse paginated customer eligible products in stable order', function () {
     $activeCategory = Category::factory()->create();
     $inactiveCategory = Category::factory()->inactive()->create();
