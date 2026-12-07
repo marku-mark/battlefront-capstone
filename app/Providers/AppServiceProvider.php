@@ -49,7 +49,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        DevCommands::artisan('queue:listen --queue=default --tries=3 --timeout=60', 'queue');
+        DevCommands::artisan('queue:listen --tries=3 --timeout=60', 'queue');
 
         DevCommands::artisan('schedule:work', 'scheduler');
 

@@ -66,7 +66,7 @@ class SyncFaqProjection implements ShouldQueue
                 $vectors->upsert($id, $embeddings->embed($text, true), ['faq_id' => $this->knowledgeId, 'language' => $language, 'source_hash' => $hash, 'revision' => 1]);
             }
         } catch (EmbeddingBudgetExhausted $exception) {
-            self::dispatch($this->knowledgeId)->onConnection($this->connection)->onQueue($this->queue)->delay($exception->retryAfter + random_int(0, 30));
+            self::dispatch($this->knowledgeId)->delay($exception->retryAfter + random_int(0, 30));
         } catch (Throwable) {
             throw new RuntimeException('FAQ projection synchronization failed.');
         } finally {

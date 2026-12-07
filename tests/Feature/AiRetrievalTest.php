@@ -88,7 +88,9 @@ it('keeps catalog projection work pending without any provider or queue activity
         'ai_integration.embedding.fallback_profiles' => [['model' => 'gemini-embedding-2', 'collection' => 'products_fallback']]]);
     Queue::fake();
 
-    app()->call([new SyncCatalogProjection($product->id), 'handle']);
+    $job = (new SyncCatalogProjection($product->id))->onConnection('database')->onQueue('chatbot-indexing');
+
+    app()->call([$job, 'handle']);
 
     expect($projection->fresh()->getAttributes())->toBe($before);
     Queue::assertNothingPushed();
@@ -134,7 +136,9 @@ it('defers quota constrained projections without provider requests or failed att
     $projection = CatalogProjection::query()->where('product_id', $product->id)->sole();
     expect($projection->last_failure)->toBe('budget_deferred');
     expect($projection->qdrant_revision)->toBe(0);
-    Queue::assertPushed(SyncCatalogProjection::class, fn ($job) => $job->productId === $product->id && $job->delay >= $delay && $job->delay <= $delay + 30);
+    Queue::assertPushed(SyncCatalogProjection::class, fn ($job) => $job->productId === $product->id
+        && $job->connection === null && $job->queue === null
+        && $job->delay >= $delay && $job->delay <= $delay + 30);
     Http::assertNothingSent();
 })->with([false, true]);
 

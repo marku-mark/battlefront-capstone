@@ -105,7 +105,7 @@ class SyncCatalogProjection implements ShouldBeUniqueUntilProcessing, ShouldQueu
             ]);
         } catch (EmbeddingBudgetExhausted $exception) {
             CatalogProjection::query()->where('product_id', $this->productId)->update(['last_failure' => 'budget_deferred']);
-            self::dispatch($this->productId)->onConnection($this->connection)->onQueue($this->queue)->delay($exception->retryAfter + random_int(0, 30));
+            self::dispatch($this->productId)->delay($exception->retryAfter + random_int(0, 30));
         } catch (Throwable) {
             CatalogProjection::query()->where('product_id', $this->productId)->update(['last_failure' => 'provider_unavailable']);
             throw new RuntimeException('Catalog projection synchronization failed.');

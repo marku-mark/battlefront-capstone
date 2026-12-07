@@ -12,7 +12,7 @@ test('development process previews include shopping workers and recovery without
         $processes = collect(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR))->keyBy('name');
 
         expect($exitCode)->toBe(0);
-        expect($processes->get('queue')['command'])->toBe('php artisan queue:listen --queue=default --tries=3 --timeout=60');
+        expect($processes->get('queue')['command'])->toBe('php artisan queue:listen --tries=3 --timeout=60');
         expect($processes->has('payments'))->toBeFalse();
         expect($processes->get('scheduler')['command'])->toBe('php artisan schedule:work');
         expect($processes->has('vite'))->toBeTrue();

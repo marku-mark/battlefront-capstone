@@ -32,7 +32,7 @@ Schedule::call(static function (): void {
         ->pluck('id')
         ->each(static function (int $id): void {
             PayMongoWebhookInbox::query()->whereKey($id)->update(['next_check_at' => now()->addMinute()]);
-            ProcessPayMongoWebhook::dispatch($id)->onQueue('payments');
+            ProcessPayMongoWebhook::dispatch($id);
         });
 })->name('paymongo-webhook-inbox-recovery')->everyMinute()->withoutOverlapping();
 Schedule::command(ReconcilePayMongoOrders::class)

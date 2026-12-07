@@ -192,6 +192,32 @@ test('FAQ source edits queue derived maintenance without enabling semantic FAQ r
     Http::assertNothingSent();
 });
 
+test('a quota-deferred FAQ projection retries on the default queue', function () {
+    $record = ChatbotKnowledge::factory()->create([
+        'category' => ChatbotCategory::Faq,
+        'question_pattern' => 'What is your warranty policy?',
+        'response_template' => 'Bring the item and receipt for assessment.',
+    ]);
+    config([
+        'ai_integration.sync_enabled' => true,
+        'ai_integration.faq.enabled' => true,
+        'ai_integration.embedding.key' => 'fake',
+        'ai_integration.embedding.enforce_project_limits' => true,
+        'ai_integration.embedding.fallback_profiles' => [],
+        'ai_integration.embedding.requests_per_minute' => 0,
+        'ai_integration.embedding.requests_per_day' => 100,
+    ]);
+    Queue::fake([SyncFaqProjection::class]);
+    $job = (new SyncFaqProjection($record->id))->onConnection('database')->onQueue('chatbot-indexing');
+
+    app()->call([$job, 'handle']);
+
+    Queue::assertPushed(SyncFaqProjection::class, fn ($retry): bool => $retry->knowledgeId === $record->id
+        && $retry->connection === null && $retry->queue === null
+        && $retry->delay >= 60 && $retry->delay <= 90);
+    Http::assertNothingSent();
+});
+
 test('catalog synchronization queues fallback work independently of an already current primary index', function () {
     $product = Product::factory()->available()->create();
     CatalogProjection::query()->create(['product_id' => $product->id, 'revision' => 2, 'qdrant_revision' => 2]);
