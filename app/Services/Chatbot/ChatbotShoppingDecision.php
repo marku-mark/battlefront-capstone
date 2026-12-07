@@ -119,7 +119,11 @@ class ChatbotShoppingDecision
         return match ($missing[0] ?? null) {
             'product_type' => 'What kind of product are you looking for?',
             'host' => match (true) {
-                $family === 'memory' => 'What laptop or motherboard are you buying RAM for? Please include its model.',
+                $family === 'memory' => match ($this->ramHostType($query)) {
+                    'laptop' => 'What is the exact model of your laptop?',
+                    'desktop' => 'What is the exact model of your motherboard?',
+                    default => 'Is the RAM for a laptop or a desktop PC (system unit)? Please share the exact laptop or motherboard model.',
+                },
                 preg_match('/\badapters?\b/iu', $query) === 1 => 'What are you trying to connect with the adapter? Tell me the two devices or ports.',
                 default => 'What device or parts does this need to work with? Please include the model or connection details.',
             },
@@ -129,6 +133,16 @@ class ChatbotShoppingDecision
                 default => 'What’s your budget, and what will you mainly use it for?',
             },
         };
+    }
+
+    private function ramHostType(string $reply): ?string
+    {
+        $reply = trim(mb_strtolower($reply), " \t.!?,");
+        if (! preg_match('/^(?:(?:ram )?(?:for|in) )?(?:(?:a|my|the) )?(laptop|notebook|(?:standard )?motherboard|desktop(?: pc| system unit)?|pc|system unit)(?: (?:ram|memory))?$/u', $reply, $matches)) {
+            return null;
+        }
+
+        return in_array($matches[1], ['laptop', 'notebook'], true) ? 'laptop' : 'desktop';
     }
 
     /** @param array<string, mixed> $previous
@@ -147,7 +161,9 @@ class ChatbotShoppingDecision
         $query = trim($language->canonical($message), " \t.!?,");
         $scope = app(CatalogSearchIntent::class)->resolveStandalone($query);
         $choosingType = $scope !== null && in_array('product_type', $missing, true);
-        if (($scope !== null && ! $choosingType) || preg_match(self::ADVICE, $query)) {
+        $ramHostType = ($previous['category_key'] ?? null) === 'memory' && in_array('host', $previous['shopping_pending'] ?? [], true)
+            ? $this->ramHostType($query) : null;
+        if (($scope !== null && ! $choosingType && $ramHostType === null) || preg_match(self::ADVICE, $query)) {
             return null;
         }
         if (preg_match(self::BROWSE, $query) && ! preg_match('/^(?:(?:can|could) you |just )?(?:browse|show (?:me )?(?:the |some )?(?:options|choices)|(?:i am |i\x27m )?just browsing|i (?:just )?want to browse)(?: (?:anyway|for now|without filters))?$/iu', $query)) {
@@ -177,7 +193,7 @@ class ChatbotShoppingDecision
             && preg_match('/^(?:(?:mostly |mainly )?for |(?:i )?(?:use it|need it) for )([\p{L}][\p{L}\p{N} ,.-]{1,95})$/iu', $detail, $matches)) {
             $use = trim($matches[1], ' ,');
         }
-        if (! $browse && ! $choosingType && $refinement === null && $use === '' && $host === ''
+        if (! $browse && ! $choosingType && $ramHostType === null && $refinement === null && $use === '' && $host === ''
             && ! $this->flexibleBudget($query) && ! $price['has_minimum'] && ! $price['has_maximum']) {
             return null;
         }
@@ -198,7 +214,11 @@ class ChatbotShoppingDecision
         return [
             'intent' => $browse ? 'discovery' : 'recommendation', 'reference' => 'previous', 'operation' => 'refine',
             'shopping_goal' => $browse ? 'browse' : 'recommend', 'shopping_host' => $host,
-            'category_key' => $family, 'search_query' => $choosingType ? $subject : $previous['search_query'],
+            'category_key' => $family, 'search_query' => match (true) {
+                $choosingType => $subject,
+                $ramHostType !== null => $ramHostType.' ram',
+                default => $previous['search_query'],
+            },
             'product_mentions' => [], 'attributes' => [], 'position' => 0, 'price_scope' => 'catalog',
             'minimum_php' => $price['minimum'], 'maximum_php' => $price['maximum'],
             'minimum_inclusive' => $price['minimum_inclusive'], 'maximum_inclusive' => $price['maximum_inclusive'],

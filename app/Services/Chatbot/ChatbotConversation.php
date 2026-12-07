@@ -315,6 +315,11 @@ class ChatbotConversation
             && ($continuation = app(ChatbotShoppingDecision::class)->continuation($query, $previous)) !== null) {
             return $this->respondToCatalog($message, $customer, $state, $subject, $continuation, $state['language']);
         }
+        if (! $privateSupport && ($intent = app(ChatbotCatalogMeaning::class)->explicitDevice($message)) !== null) {
+            unset($state['multipart_sections'], $state['pending_section'], $state['pending_compound'], $state['model_constraints']);
+
+            return $this->respondToCatalog($message, $customer, $state, $subject, $intent, $state['language']);
+        }
         if (! $privateSupport && ($state['active'] ?? null) === 'product'
             && empty($state['multipart_sections']) && empty($state['pending_catalog']) && empty($state['pending'])
             && empty($state['pending_clarification']) && empty($state['product_clarification'])
@@ -763,11 +768,6 @@ class ChatbotConversation
                 return ['message' => $result['message'], 'source' => $result['source'], 'language' => $language,
                     'context_token' => $this->tokens->encode($result['state'], $subject, persist: false), 'presentation' => $result['presentation']];
             }
-        }
-        if (($intent = $meaning->explicitDevice($message)) !== null) {
-            unset($state['multipart_sections'], $state['pending_section'], $state['pending_compound'], $state['model_constraints']);
-
-            return $this->respondToCatalog($message, $customer, $state, $subject, $intent, $language);
         }
 
         return null;

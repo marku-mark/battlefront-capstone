@@ -24,7 +24,7 @@ test('a RAM budget does not replace the missing compatibility detail', function 
         ->assertJsonCount(0, 'data.presentation.actions');
     $budget = $this->postJson('/api/v1/chatbot', ['message' => 'under 1k', 'context_token' => $initial->json('data.context_token')])
         ->assertOk()->assertJsonPath('data.presentation.outcome', 'clarify')->assertJsonCount(0, 'data.presentation.products');
-    expect($budget->json('data.message'))->toContain('laptop or motherboard')->not->toContain('Atlas RAM DDR4');
+    expect($budget->json('data.message'))->toContain('exact laptop or motherboard model')->not->toContain('Atlas RAM DDR4');
 
     $this->postJson('/api/v1/chatbot', ['message' => 'My laptop is an unlisted X900', 'context_token' => $budget->json('data.context_token')])
         ->assertOk()->assertJsonPath('data.presentation.outcome', 'evidence_gap')->assertJsonCount(0, 'data.presentation.products');
@@ -80,7 +80,7 @@ test('expressly browsing resumes a pending request without assuming device compa
         ->assertJsonPath('data.presentation.products.0.id', $ram->id);
 });
 
-test('a supplied exact model admits only candidates that pass the reviewed pair checks', function () {
+test('a generic RAM host reply keeps the model question pending until the exact model is supplied', function (string $hostReply) {
     config(['ai_integration.enabled' => false, 'scout.driver' => 'null']);
     $board = Product::factory()->available()->for(Category::factory()->state(['name' => 'Motherboard']))
         ->create(['name' => 'Atlas Board A470', 'product_code' => 'AT-A470']);
@@ -97,19 +97,58 @@ test('a supplied exact model admits only candidates that pass the reviewed pair 
         'maximum_memory_gb' => 32, 'maximum_memory_speed_mts' => 3200, 'ecc_supported' => false, 'registered_memory_supported' => false]);
     $matching = Product::factory()->available()->for($category)->create(['name' => 'Atlas DDR4 RAM', 'price' => 900, 'discount_price' => null]);
     $incompatible = Product::factory()->available()->for($category)->create(['name' => 'Echo DDR5 RAM', 'price' => 800, 'discount_price' => null]);
+    $laptopRam = Product::factory()->available()->for($category)->create(['name' => 'Orion DDR4 SO-DIMM', 'price' => 850, 'discount_price' => null]);
     Product::factory()->available()->for($category)->create(['name' => 'Unreviewed DDR4 RAM', 'price' => 700, 'discount_price' => null]);
-    foreach ([[$matching, 'DDR4'], [$incompatible, 'DDR5']] as [$part, $generation]) {
+    foreach ([[$matching, 'DDR4'], [$incompatible, 'DDR5'], [$laptopRam, 'DDR4']] as [$part, $generation]) {
         $review($part, 'memory', ['memory_generation' => $generation, 'capacity_gb' => 8,
             'speed_mts' => 3200, 'ecc' => false, 'registered' => false]);
     }
-    $first = $this->postJson('/api/v1/chatbot', ['message' => 'Can you suggest some RAM under PHP 1000?'])
-        ->assertOk()->assertJsonPath('data.presentation.outcome', 'clarify');
+    $first = $this->postJson('/api/v1/chatbot', ['message' => 'Can you suggest a RAM for me?'])
+        ->assertOk()->assertJsonPath('data.presentation.outcome', 'clarify')
+        ->assertJsonPath('data.message', 'Is the RAM for a laptop or a desktop PC (system unit)? Please share the exact laptop or motherboard model.');
 
-    $answer = $this->postJson('/api/v1/chatbot', ['message' => 'AT-A470', 'context_token' => $first->json('data.context_token')])
+    $partial = $this->postJson('/api/v1/chatbot', ['message' => $hostReply, 'context_token' => $first->json('data.context_token')])
+        ->assertOk()->assertJsonPath('data.presentation.outcome', 'clarify')
+        ->assertJsonPath('data.message', 'What is the exact model of your motherboard?')
+        ->assertJsonCount(0, 'data.presentation.products')->assertJsonCount(0, 'data.presentation.actions');
+
+    $answer = $this->postJson('/api/v1/chatbot', ['message' => 'AT-A470', 'context_token' => $partial->json('data.context_token')])
         ->assertOk()->assertJsonPath('data.presentation.outcome', 'answer')
         ->assertJsonCount(1, 'data.presentation.products')
         ->assertJsonPath('data.presentation.products.0.id', $matching->id);
     expect($answer->json('data.message'))->toContain('available checks')->not->toContain('Echo DDR5 RAM', 'Unreviewed DDR4 RAM');
+})->with(['motherboard', 'motherboard ram', 'pc ram', 'system unit', 'system unit ram', 'in standard motherboard']);
+
+test('a laptop RAM follow-up asks for the laptop model and preserves the laptop RAM search', function () {
+    config(['ai_integration.enabled' => false, 'scout.driver' => 'null']);
+    $this->withSession([]);
+    $this->withCredentials()->withCookie(config('session.cookie'), session()->getId());
+    $category = Category::factory()->create(['name' => 'RAM']);
+    $laptopRam = Product::factory()->available()->for($category)->create(['name' => 'Orion DDR4 SO-DIMM']);
+    Product::factory()->available()->for($category)->create(['name' => 'Atlas desktop DDR4 RAM']);
+    $initial = $this->postJson('/chatbot', ['message' => 'Can you suggest a RAM for me?'])->assertOk();
+
+    $partial = $this->postJson('/chatbot', ['message' => 'laptop ram', 'context_token' => $initial->json('context_token')])
+        ->assertOk()->assertJsonPath('presentation.outcome', 'clarify')
+        ->assertJsonPath('message', 'What is the exact model of your laptop?')
+        ->assertJsonCount(0, 'presentation.products');
+
+    $this->postJson('/chatbot', ['message' => 'Just show me options', 'context_token' => $partial->json('context_token')])
+        ->assertOk()->assertJsonPath('presentation.outcome', 'browse')
+        ->assertJsonCount(1, 'presentation.products')->assertJsonPath('presentation.products.0.id', $laptopRam->id);
+});
+
+test('an explicit motherboard search can leave a pending RAM recommendation', function () {
+    config(['ai_integration.enabled' => false, 'scout.driver' => 'null']);
+    $this->withSession([]);
+    $this->withCredentials()->withCookie(config('session.cookie'), session()->getId());
+    $board = Product::factory()->available()->for(Category::factory()->state(['name' => 'Motherboard']))
+        ->create(['name' => 'Atlas Board A470']);
+    $initial = $this->postJson('/chatbot', ['message' => 'Can you suggest a RAM for me?'])->assertOk()
+        ->assertJsonPath('presentation.outcome', 'clarify');
+
+    $this->postJson('/chatbot', ['message' => 'Show me motherboards', 'context_token' => $initial->json('context_token')])
+        ->assertOk()->assertJsonPath('presentation.products.0.id', $board->id);
 });
 
 test('offline dialogue evaluation preserves a recommendation when a customer repeats its subject with a budget', function () {

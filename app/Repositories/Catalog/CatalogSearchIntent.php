@@ -42,7 +42,9 @@ class CatalogSearchIntent
     /** @var array<string, array<string, string>> */
     private const SPECIFIC_PARTS = [
         'Storage' => ['ssd' => 'ssd', 'ssds' => 'ssd', 'solid state drive' => 'ssd', 'solid state drives' => 'ssd', 'solid-state drive' => 'ssd', 'hdd' => 'hdd', 'hdds' => 'hdd', 'hard drive' => 'hdd', 'hard drives' => 'hdd', 'surveillance hard drive' => 'surveillance hdd', 'surveillance hdd' => 'surveillance hdd', 'hard disk' => 'hdd', 'hard disk drive' => 'hdd', 'hard disk drives' => 'hdd', 'nvme' => 'nvme', 'flash drive' => 'flash', 'flashdrive' => 'flash', 'usb drive' => 'flash', 'thumb drive' => 'flash', 'pen drive' => 'flash', 'pendrive' => 'flash', 'memory card' => 'card', 'memory cards' => 'card', 'sd cards' => 'card', 'card reader' => 'card reader', 'sd card' => 'card', 'external enclosure' => 'enclosure', 'ssd enclosure' => 'enclosure', 'case for ssd' => 'enclosure', 'case for hard drive' => 'external case'],
-        'RAM' => ['sodimm' => 'sodimm', 'so dimm' => 'sodimm', 'laptop ram' => 'laptop', 'ram laptop' => 'laptop', 'laptop memory' => 'laptop', 'notebook ram' => 'laptop', 'ddr3' => 'ddr3', 'ddr4' => 'ddr4', 'ddr5' => 'ddr5'],
+        'RAM' => ['sodimm' => 'sodimm', 'so dimm' => 'sodimm', 'laptop ram' => 'laptop', 'ram laptop' => 'laptop', 'laptop memory' => 'laptop', 'notebook ram' => 'laptop',
+            'desktop ram' => 'desktop', 'desktop pc ram' => 'desktop', 'pc ram' => 'desktop', 'system unit ram' => 'desktop', 'motherboard ram' => 'desktop',
+            'ddr3' => 'ddr3', 'ddr4' => 'ddr4', 'ddr5' => 'ddr5'],
         'Peripherals' => ['keyboard' => 'keyboard', 'keyboards' => 'keyboard', 'mouse' => 'mouse', 'mice' => 'mouse', 'webcam' => 'web camera', 'web camera' => 'web camera', 'wireless keyboard' => 'wireless keyboard', 'wireless mouse' => 'wireless mouse', 'mechanical keyboard' => 'mechanical keyboard', 'keyboard and mouse' => 'keyboard mouse', 'mouse pad' => 'mousepad', 'mousepad' => 'mousepad', 'numeric keypad' => 'keypad'],
         'Cooling Components' => ['fan' => 'fan', 'aio' => 'aio', 'aio cooler' => 'aio', 'liquid cpu cooler' => 'aio', 'liquid cooler' => 'liquid'],
         'Networking' => ['wifi' => 'wifi', 'wi fi' => 'wifi', 'router' => 'router', 'routers' => 'router', 'network switch' => 'switch', 'switch hub' => 'switch', 'wifi adapter' => 'adapter', 'wi fi adapter' => 'adapter', 'wireless adapter' => 'adapter', 'access point' => 'access point', 'range extender' => 'extender', 'wifi extender' => 'extender', 'wireless repeater' => 'repeater', 'modem' => 'modem', 'media converter' => 'media converter', 'fiber optic' => 'fiber'],
@@ -226,6 +228,7 @@ class CatalogSearchIntent
         $desktopAccessories = ['%laptop%', '%notebook%', '%macbook%', '%charger%', '%adapter%', '% stand%', '%keyboard%', '%sleeve%', '% bundle%'];
 
         return match ([$category, $type]) {
+            ['RAM', 'desktop'] => ['include' => [], 'exclude' => $this->chatbotProductNamePatterns('RAM', 'laptop')],
             ['Laptops & Desktops', 'laptop'] => ['include' => ['%laptop%', '%notebook%', '%macbook%'], 'exclude' => []],
             ['Laptops & Desktops', 'desktop'] => ['include' => ['desktop%', '% system unit%', 'system unit%', 'mini pc%', 'cpu surplus%', 'surplus cpu%', 'all-in-one pc%', 'all in one pc%'], 'exclude' => $desktopAccessories],
             ['Laptops & Desktops', 'system unit'] => ['include' => ['% system unit%', 'system unit%', 'cpu surplus%', 'surplus cpu%', 'desktop%'],
