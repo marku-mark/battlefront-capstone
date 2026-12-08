@@ -7,11 +7,14 @@ use App\Enums\PaymentMethod;
 use App\Enums\PaymentStatus;
 use App\Models\Order;
 use App\Models\PayMongoFlow;
+use App\Models\PayMongoOperation;
 use App\Services\Order\OrderProcessingService;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use RuntimeException;
 use Throwable;
@@ -184,15 +187,15 @@ class StartHostedCheckout
         $idempotencyKey = $operation->idempotency_key;
         $operation->update(['status' => 'dispatched']);
 
+        $response = null;
         try {
             $response = $this->client->request()
                 ->withHeaders(['Idempotency-Key' => $idempotencyKey])
-                ->post('/v2/checkout_sessions', ['data' => ['attributes' => $attributes]])
-                ->throw()
-                ->json('data');
+                ->post('/v2/checkout_sessions', ['data' => ['attributes' => $attributes]]);
+            $session = $response->throw()->json('data');
 
-            $sessionId = data_get($response, 'id');
-            $checkoutUrl = data_get($response, 'attributes.checkout_url');
+            $sessionId = data_get($session, 'id');
+            $checkoutUrl = data_get($session, 'attributes.checkout_url');
 
             $checkoutHost = is_string($checkoutUrl) ? parse_url($checkoutUrl, PHP_URL_HOST) : null;
             if (! is_string($sessionId) || ! is_string($checkoutUrl)
@@ -226,9 +229,43 @@ class StartHostedCheckout
                 'status' => $definitiveFailure ? 'failed' : 'unknown',
                 'next_check_at' => $rateLimited ? $flow->refresh()->next_check_at : now()->addMinute(),
             ]);
+            $this->logFailure($order, $flow, $operation, $response);
 
             throw new RuntimeException('Payment setup is pending reconciliation. Your order is saved and inventory remains reserved.', previous: $exception);
         }
+    }
+
+    private function logFailure(Order $order, PayMongoFlow $flow, PayMongoOperation $operation, ?Response $response): void
+    {
+        $errors = $response?->json('errors');
+        $codes = $fields = [];
+
+        foreach (is_array($errors) ? array_slice($errors, 0, 10) : [] as $error) {
+            $code = data_get($error, 'code');
+            if (is_string($code) && preg_match('/^(?!(?:sk|pk|whsk)_)[a-z][a-z0-9_]{0,63}$/D', $code)) {
+                $codes[] = $code;
+            }
+
+            $pointer = data_get($error, 'source.pointer');
+            if (! is_string($pointer) || strlen($pointer) > 100) {
+                continue;
+            }
+
+            $field = str_replace('/', '.', ltrim($pointer, '/'));
+            if (preg_match('/^(?:data\.)?attributes\.(?:payment_method_types(?:\.\d+)?|line_items(?:\.\d+(?:\.(?:name|amount|currency|quantity))?)?|success_url|cancel_url|reference_number|send_email_receipt|billing(?:\.email)?|metadata(?:\.order_id)?)$/D', $field)) {
+                $fields[] = $field;
+            }
+        }
+
+        rescue(fn () => Log::warning('PayMongo Hosted Checkout creation failed.', [
+            'order_reference' => $order->reference,
+            'operation_id' => $operation->operation_id,
+            'mode' => $flow->mode,
+            'payment_method' => $flow->hosted_payment_method,
+            'http_status' => $response?->status(),
+            'provider_error_codes' => array_values(array_unique($codes)),
+            'provider_fields' => array_values(array_unique($fields)),
+        ]), report: false);
     }
 
     private function isDefinitiveClientFailure(Throwable $exception): bool

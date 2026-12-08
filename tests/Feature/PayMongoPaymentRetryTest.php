@@ -15,6 +15,7 @@ use App\Services\PayMongo\StartHostedCheckout;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia;
 
@@ -241,6 +242,51 @@ test('definitive setup failure can be retried without deleting history', functio
         ->and(PayMongoFlow::query()->count())->toBe(2);
     Http::assertSentCount(1);
 });
+
+test('checkout retries send only the saved hosted method and original total', function (string $method) {
+    $this->order->update(['hosted_payment_method' => $method]);
+    $this->flow->update(['active_slot' => null, 'status' => 'closed']);
+    Http::fake(['https://api.paymongo.com/v2/checkout_sessions' => Http::response(['data' => [
+        'id' => 'cs_selected_method', 'attributes' => ['checkout_url' => 'https://checkout.paymongo.com/cs_selected_method'],
+    ]])]);
+
+    $this->actingAs($this->customer)->postJson(route('orders.paymongo.retry', $this->order))
+        ->assertOk()->assertJsonPath('payment.checkout_url', 'https://checkout.paymongo.com/cs_selected_method');
+
+    Http::assertSent(fn ($request): bool => $request->method() === 'POST'
+        && data_get($request->data(), 'data.attributes.payment_method_types') === [$method]
+        && data_get($request->data(), 'data.attributes.line_items.0.amount') === 10000);
+    Http::assertSentCount(1);
+})->with(['card', 'gcash', 'paymaya', 'qrph']);
+
+test('checkout rejections log only safe provider details', function (bool $structured, int $status) {
+    Log::spy();
+    $this->order->update(['hosted_payment_method' => 'qrph']);
+    $this->flow->update(['active_slot' => null, 'status' => 'closed']);
+    $body = ['errors' => [
+        ['code' => 'parameter_invalid', 'detail' => 'private@example.test', 'source' => ['pointer' => '/data/attributes/line_items/0/amount']],
+        ['code' => 'parameter_required', 'source' => ['pointer' => 'attributes.success_url']],
+        ['code' => 'sk_test_secret', 'source' => ['pointer' => 'attributes.metadata.private_token']],
+    ]];
+    Http::fake(['https://api.paymongo.com/v2/checkout_sessions' => Http::response($structured ? $body : '<html>private error</html>', $status)]);
+
+    $this->actingAs($this->customer)->postJson(route('orders.paymongo.retry', $this->order))->assertAccepted();
+
+    $flow = PayMongoFlow::query()->latest('id')->firstOrFail();
+    $operation = $flow->operations()->firstOrFail();
+    expect($flow->status)->toBe($status === 422 ? 'failed' : 'reconciliation_required')
+        ->and($operation->status)->toBe($status === 422 ? 'failed' : 'unknown')
+        ->and($this->order->fresh()->payment_status->value)->toBe('pending');
+    Log::shouldHaveReceived('warning')->once()->with('PayMongo Hosted Checkout creation failed.', [
+        'order_reference' => $this->order->reference,
+        'operation_id' => $operation->operation_id,
+        'mode' => 'test',
+        'payment_method' => 'qrph',
+        'http_status' => $status,
+        'provider_error_codes' => $structured ? ['parameter_invalid', 'parameter_required'] : [],
+        'provider_fields' => $structured ? ['data.attributes.line_items.0.amount', 'attributes.success_url'] : [],
+    ]);
+})->with(['structured rejection' => [true, 422], 'malformed rejection' => [false, 422], 'malformed success' => [false, 200]]);
 
 test('payment confirmed during retrieval prevents replacement', function () {
     Http::fake(['https://api.paymongo.com/v1/checkout_sessions/cs_old' => function () {
