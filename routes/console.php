@@ -34,11 +34,11 @@ Schedule::call(static function (): void {
             PayMongoWebhookInbox::query()->whereKey($id)->update(['next_check_at' => now()->addMinute()]);
             ProcessPayMongoWebhook::dispatch($id);
         });
-})->name('paymongo-webhook-inbox-recovery')->everyMinute()->withoutOverlapping();
+})->name('paymongo-webhook-inbox-recovery')->everyMinute()->withoutOverlapping(5);
 Schedule::command(ReconcilePayMongoOrders::class)
     ->name('paymongo-overdue-order-reconciliation')
     ->everyMinute()
-    ->withoutOverlapping();
+    ->withoutOverlapping(5);
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());

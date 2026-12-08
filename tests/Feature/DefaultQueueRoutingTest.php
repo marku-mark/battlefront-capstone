@@ -52,3 +52,54 @@ test('scheduled webhook recovery sends due events to the configured default queu
     expect($job?->resolveName())->toBe(ProcessPayMongoWebhook::class);
     expect($inbox->fresh()->next_check_at)->toBe(now()->addMinute()->toDateTimeString());
 });
+
+test('scheduled webhook recovery waits for the pending job before retrying an inbox event', function () {
+    config(['queue.default' => 'database']);
+    $this->freezeTime();
+    $inbox = PayMongoWebhookInbox::query()->create([
+        'mode' => 'test',
+        'event_id' => 'evt_test_delayed_worker',
+        'event_type' => 'payment.paid',
+        'resource_id' => 'pay_test_delayed_worker',
+        'verified_data' => [],
+        'received_at' => now(),
+    ]);
+    $recovery = collect(app(Schedule::class)->events())->sole('description', 'paymongo-webhook-inbox-recovery');
+    ProcessPayMongoWebhook::dispatch($inbox->id);
+
+    $recovery->run(app());
+    $this->travel(1)->minute();
+    $recovery->run(app());
+
+    $this->assertDatabaseCount('jobs', 1);
+
+    Queue::pop()->fire();
+    $this->assertDatabaseHas('paymongo_webhook_inbox', ['id' => $inbox->id, 'status' => 'unmatched']);
+
+    $this->travel(1)->minute();
+    $recovery->run(app());
+
+    $this->assertDatabaseCount('jobs', 1);
+    expect(Queue::pop()?->resolveName())->toBe(ProcessPayMongoWebhook::class);
+});
+
+test('pending PayMongo jobs for different inbox events can coexist', function () {
+    config(['queue.default' => 'database']);
+
+    ProcessPayMongoWebhook::dispatch(1);
+    ProcessPayMongoWebhook::dispatch(2);
+
+    $this->assertDatabaseCount('jobs', 2);
+});
+
+test('a PayMongo scheduler task can run again five minutes after an interrupted run', function (string $description) {
+    config(['cache.default' => 'array']);
+    $this->freezeTime();
+    $task = collect(app(Schedule::class)->events())->sole('description', $description);
+    expect($task->mutex->create($task))->toBeTrue();
+    expect($task->shouldSkipDueToOverlapping())->toBeTrue();
+
+    $this->travel(5)->minutes();
+
+    expect($task->shouldSkipDueToOverlapping())->toBeFalse();
+})->with(['paymongo-webhook-inbox-recovery', 'paymongo-overdue-order-reconciliation']);

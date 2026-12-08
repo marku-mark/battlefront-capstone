@@ -177,25 +177,38 @@ class ChatbotDiagnostics extends Command
         try {
             $queue = $options['queue'] ?? 'default';
             $timestamp = now()->timestamp;
-            $stats = DB::connection($options['connection'] ?? null)->table($options['table'] ?? 'jobs')
-                ->where('queue', $queue)
+            $queues = DB::connection($options['connection'] ?? null)->table($options['table'] ?? 'jobs')
+                ->select('queue')
                 ->selectRaw('COUNT(*) as total, MIN(created_at) as oldest')
                 ->selectRaw('SUM(CASE WHEN reserved_at IS NOT NULL THEN 1 ELSE 0 END) as reserved')
                 ->selectRaw('SUM(CASE WHEN reserved_at IS NULL AND available_at <= ? THEN 1 ELSE 0 END) as ready', [$timestamp])
                 ->selectRaw('SUM(CASE WHEN reserved_at IS NULL AND available_at > ? THEN 1 ELSE 0 END) as delayed_count', [$timestamp])
-                ->first();
+                ->groupBy('queue')
+                ->orderBy('queue')
+                ->get()
+                ->keyBy('queue');
         } catch (QueryException) {
             return [...$rows, ['Queue backlog', 'unavailable']];
         }
 
-        return [
+        $stats = $queues->pull($queue);
+        $rows = [
             ...$rows,
             ['Queue name', $queue],
-            ['Queued jobs (all application jobs)', (int) $stats->total],
-            ['Reserved jobs', (int) $stats->reserved],
-            ['Ready jobs', (int) $stats->ready],
-            ['Delayed jobs', (int) $stats->delayed_count],
-            ['Oldest queued job timestamp', $stats->oldest === null ? 'none' : (int) $stats->oldest],
+            ['Queued jobs on default queue', (int) ($stats?->total ?? 0)],
+            ['Reserved jobs', (int) ($stats?->reserved ?? 0)],
+            ['Ready jobs', (int) ($stats?->ready ?? 0)],
+            ['Delayed jobs', (int) ($stats?->delayed_count ?? 0)],
+            ['Oldest queued job timestamp', $stats?->oldest === null ? 'none' : (int) $stats->oldest],
         ];
+
+        foreach ($queues as $otherQueue) {
+            $rows[] = [
+                'Other database queue '.$otherQueue->queue,
+                sprintf('%d total, %d ready, %d delayed, %d reserved', $otherQueue->total, $otherQueue->ready, $otherQueue->delayed_count, $otherQueue->reserved),
+            ];
+        }
+
+        return $rows;
     }
 }

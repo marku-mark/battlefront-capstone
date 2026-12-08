@@ -8,13 +8,14 @@ use App\Models\PayMongoWebhookInbox;
 use App\Services\Notifications\OrderNotificationPublisher;
 use App\Services\PayMongo\RecordPayMongoPayment;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\DB;
 
-class ProcessPayMongoWebhook implements ShouldQueue
+class ProcessPayMongoWebhook implements ShouldBeUnique, ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
@@ -22,7 +23,15 @@ class ProcessPayMongoWebhook implements ShouldQueue
 
     public int $timeout = 30;
 
+    /** Let the inbox scheduler recover if dispatch fails after the lock is acquired. */
+    public int $uniqueFor = 300;
+
     public function __construct(public readonly int $inboxId) {}
+
+    public function uniqueId(): string
+    {
+        return (string) $this->inboxId;
+    }
 
     public function handle(OrderNotificationPublisher $notifications, RecordPayMongoPayment $recordPayment): void
     {

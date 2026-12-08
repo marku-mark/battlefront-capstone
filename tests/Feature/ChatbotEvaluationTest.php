@@ -514,7 +514,7 @@ test('evaluation fingerprints changes to branch and active chatbot knowledge', f
     expect($knowledgeChanged)->not->toBe($branchChanged);
 });
 
-test('diagnostics counts the configured database queue and labels the total as application wide', function () {
+test('diagnostics counts the configured database queue and reports other queue backlogs', function () {
     config(['queue.default' => 'database', 'queue.connections.database.queue' => 'managed-queue']);
     $timestamp = now()->timestamp;
     $job = ['payload' => '{}', 'attempts' => 0, 'reserved_at' => null, 'available_at' => $timestamp, 'created_at' => $timestamp - 5];
@@ -523,16 +523,19 @@ test('diagnostics counts the configured database queue and labels the total as a
         ['queue' => 'managed-queue', ...$job, 'available_at' => $timestamp + 600],
         ['queue' => 'managed-queue', ...$job, 'reserved_at' => $timestamp],
         ['queue' => 'chatbot-indexing', ...$job],
+        ['queue' => 'chatbot-indexing', ...$job, 'available_at' => $timestamp + 600],
+        ['queue' => 'payments', ...$job, 'reserved_at' => $timestamp],
     ]);
 
     expect(Artisan::call('chatbot:diagnostics'))->toBe(0);
     expect(Artisan::output())->toContain('managed-queue')
-        ->toMatch('/Queued jobs \(all application jobs\)\s*\| 3\s*\|/')
+        ->toMatch('/Queued jobs on default queue\s*\| 3\s*\|/')
         ->toMatch('/Reserved jobs\s*\| 1\s*\|/')
         ->toMatch('/Ready jobs\s*\| 1\s*\|/')
         ->toMatch('/Delayed jobs\s*\| 1\s*\|/')
         ->toMatch('/Oldest queued job timestamp\s*\| '.($timestamp - 5).'\s*\|/')
-        ->not->toContain('Queue backlog');
+        ->toMatch('/Other database queue chatbot-indexing\s*\| 2 total, 1 ready, 1 delayed, 0 reserved/')
+        ->toMatch('/Other database queue payments\s*\| 1 total, 0 ready, 0 delayed, 1 reserved/');
     Http::assertNothingSent();
 });
 
