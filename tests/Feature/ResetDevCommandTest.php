@@ -46,7 +46,7 @@ test('development reset requires confirmation', function (string $environment) {
     $this->app->instance('env', $environment);
     $sentinel = User::factory()->create();
     $this->mock(RealCatalogImportService::class, function ($mock) {
-        $mock->shouldReceive('inspectFiles')->once()->andReturn(array_fill(0, 654, []));
+        $mock->shouldReceive('inspectFiles')->once()->andReturn(array_pad(array_map(fn (string $code): array => ['product_code' => $code], DevelopmentHistoricalSalesSeeder::PRODUCT_CODES), 654, []));
         $mock->shouldNotReceive('execute');
     });
 
@@ -62,7 +62,7 @@ test('development reset requires confirmation', function (string $environment) {
 test('noninteractive reset requires force', function () {
     $sentinel = User::factory()->create();
     $this->mock(RealCatalogImportService::class, function ($mock) {
-        $mock->shouldReceive('inspectFiles')->once()->andReturn(array_fill(0, 654, []));
+        $mock->shouldReceive('inspectFiles')->once()->andReturn(array_pad(array_map(fn (string $code): array => ['product_code' => $code], DevelopmentHistoricalSalesSeeder::PRODUCT_CODES), 654, []));
         $mock->shouldNotReceive('execute');
     });
 
@@ -126,7 +126,7 @@ test('invalid restore inputs preserve the existing database', function (string $
 test('reset stops when an orchestration stage fails', function (string $stage) {
     $sentinel = User::factory()->create();
     $this->mock(RealCatalogImportService::class, function ($mock) use ($stage) {
-        $mock->shouldReceive('inspectFiles')->once()->andReturn(array_fill(0, 654, []));
+        $mock->shouldReceive('inspectFiles')->once()->andReturn(array_pad(array_map(fn (string $code): array => ['product_code' => $code], DevelopmentHistoricalSalesSeeder::PRODUCT_CODES), 654, []));
         if ($stage === 'import') {
             $mock->shouldReceive('execute')->once()->andThrow(new RuntimeException('Import failed.'));
         } elseif ($stage === 'count') {
@@ -183,15 +183,12 @@ test('reset prepares component drafts after catalog import and before optional h
     foreach ([DatabaseSeeder::class, DevelopmentCustomerSeeder::class] as $seeder) {
         $command->shouldReceive('call')->with('db:seed', ['--class' => $seeder, '--force' => true, '--no-interaction' => true])->once()->andReturn(0);
     }
-    if ($withHistory) {
-        $command->shouldReceive('call')->with('db:seed', ['--class' => DevelopmentHistoricalSalesSeeder::class, '--force' => true, '--no-interaction' => true])->once()->andReturnUsing(function (): int {
-            expect(ProductComponentProfile::query()->sole()->review_status)->toBe('draft');
+    $command->shouldReceive('call')->with('db:seed', ['--class' => DevelopmentHistoricalSalesSeeder::class, '--force' => true, '--no-interaction' => true])->once()->andReturnUsing(function (): int {
+        expect(ProductComponentProfile::query()->sole()->review_status)->toBe('draft');
 
-            return 0;
-        });
-    } else {
-        $command->shouldNotReceive('call')->with('db:seed', ['--class' => DevelopmentHistoricalSalesSeeder::class, '--force' => true, '--no-interaction' => true]);
-    }
+        return 0;
+    });
+
     Artisan::registerCommand($command);
 
     $this->artisan('battlefront:reset-dev', ['--force' => true, '--with-sales-history' => $withHistory])
@@ -208,7 +205,7 @@ test('reset prepares component drafts after catalog import and before optional h
         ->has('templates', 0));
 })->with([false, true]);
 
-test('reset restores the complete real catalog with historical sales only when requested', function (bool $withHistory) {
+test('reset restores the complete real catalog with historical sales', function (bool $withHistory) {
     $this->travelTo(CarbonImmutable::parse('2026-10-15 12:00:00'));
     $manifestPath = storage_path('app/private/product-catalog-images/manifest.json');
     $mappingPath = storage_path('app/imports/product_catalog/verified-product-details.csv');
@@ -294,25 +291,22 @@ test('reset restores the complete real catalog with historical sales only when r
         expect($filesAfter)->toBe($filesBefore);
         expect([hash_file('sha256', $manifestPath), hash_file('sha256', $mappingPath)])->toBe($sourcesBefore);
         foreach (['orders' => 259, 'order_items' => 1505, 'sales' => 259, 'shipments' => 74, 'carts' => 0, 'cart_items' => 0] as $table => $historicalCount) {
-            $this->assertDatabaseCount($table, $withHistory ? $historicalCount : 0);
+            $this->assertDatabaseCount($table, $historicalCount);
         }
-        if ($withHistory) {
-            $sales = Sale::query()->orderBy('sale_date')->get();
-            expect($sales->first()->sale_date->format('Y-m'))->toBe('2022-10');
-            expect($sales->last()->sale_date->format('Y-m'))->toBe('2026-09');
-            $manifest = json_decode(Storage::disk('local')->get($coveragePath), true, flags: JSON_THROW_ON_ERROR);
-            expect($manifest['products'])->toHaveCount(15);
-            expect($manifest['products']['10003']['end_exclusive'])->toBe('2026-10-01');
-            $selected = Product::whereIn('product_code', DevelopmentHistoricalSalesSeeder::PRODUCT_CODES)->get();
-            expect($selected)->toHaveCount(15);
-            foreach ($selected as $product) {
-                $readiness = app(ProductForecastPreparationService::class)->prepareMonthly($product);
-                expect($readiness['status'])->toBe('ready');
-                expect($readiness['positive_sales_months'])->toBe([12, 12, 12]);
-            }
-        } else {
-            Storage::disk('local')->assertMissing($coveragePath);
+        $sales = Sale::query()->orderBy('sale_date')->get();
+        expect($sales->first()->sale_date->format('Y-m'))->toBe('2022-10');
+        expect($sales->last()->sale_date->format('Y-m'))->toBe('2026-09');
+        $manifest = json_decode(Storage::disk('local')->get($coveragePath), true, flags: JSON_THROW_ON_ERROR);
+        expect($manifest['products'])->toHaveCount(15);
+        expect($manifest['products']['10003']['end_exclusive'])->toBe('2026-10-01');
+        $selected = Product::whereIn('product_code', DevelopmentHistoricalSalesSeeder::PRODUCT_CODES)->get();
+        expect($selected)->toHaveCount(15);
+        foreach ($selected as $product) {
+            $readiness = app(ProductForecastPreparationService::class)->prepareMonthly($product);
+            expect($readiness['status'])->toBe('ready');
+            expect($readiness['positive_sales_months'])->toBe([12, 12, 12]);
         }
+
         $this->assertDatabaseCount('users', 34);
         expect(User::query()->where('email', 'like', 'demo.customer%@example.test')->count())->toBe(30);
         expect(User::query()->where('email', 'historical-sales@example.test')->exists())->toBeFalse();
@@ -326,11 +320,10 @@ test('reset restores the complete real catalog with historical sales only when r
         expect(ChatbotKnowledge::query()->where('is_active', false)->exists())->toBeFalse();
 
         $stockBefore = $products->map(fn ($product) => [$product->inventory->quantity, $product->inventory->reorder_level])->all();
-        if ($withHistory) {
-            $inventoryBefore = DB::table('inventories')->orderBy('id')->get()->all();
-            $this->seed(DevelopmentHistoricalSalesSeeder::class);
-            expect(DB::table('inventories')->orderBy('id')->get()->all())->toEqual($inventoryBefore);
-        }
+        $inventoryBefore = DB::table('inventories')->orderBy('id')->get()->all();
+        $this->seed(DevelopmentHistoricalSalesSeeder::class);
+        expect(DB::table('inventories')->orderBy('id')->get()->all())->toEqual($inventoryBefore);
+
         $owner = User::query()->where('email', 'admin@example.com')->sole();
         expect($owner->administrationRoleCode())->toBe('owner');
         $this->actingAs($owner)->get(route('administration.inventory.index'))->assertOk();
@@ -459,5 +452,5 @@ test('reset seeds thirty demonstration customers with either history option with
     foreach (['admin' => 'owner', 'staff' => 'staff', 'manager' => 'manager'] as $email => $role) {
         expect(User::query()->where('email', $email.'@example.com')->sole()->administrationRoleCode())->toBe($role);
     }
-    expect(User::query()->where('email', 'like', 'demo.customer%@example.test')->whereHas('orders')->count())->toBe($withHistory ? 30 : 0);
+    expect(User::query()->where('email', 'like', 'demo.customer%@example.test')->whereHas('orders')->count())->toBe(30);
 })->with([false, true]);

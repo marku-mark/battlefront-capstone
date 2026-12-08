@@ -17,7 +17,7 @@ use Throwable;
 
 #[Signature('battlefront:reset-dev
     {--force : Skip confirmation in local/testing environments}
-    {--with-sales-history : Load synthetic historical sales for forecasting development}
+    {--with-sales-history : Retained for compatibility; synthetic historical sales are seeded by default}
     {--manifest= : Path to the audited catalog image manifest}
     {--mapping= : Path to the verified product details CSV}')]
 #[Description('Recreate the local development database and restore the verified 654-product catalog')]
@@ -44,11 +44,9 @@ class ResetDevCommand extends Command
             if (count($rows) !== 654) {
                 throw new RuntimeException('Expected exactly 654 verified catalog products; found '.count($rows).'.');
             }
-            if ($this->option('with-sales-history')) {
-                $missingCodes = array_diff(DevelopmentHistoricalSalesSeeder::PRODUCT_CODES, array_column($rows, 'product_code'));
-                if ($missingCodes !== []) {
-                    throw new RuntimeException('Historical sales requires selected catalog product codes: '.implode(', ', $missingCodes).'.');
-                }
+            $missingCodes = array_diff(DevelopmentHistoricalSalesSeeder::PRODUCT_CODES, array_column($rows, 'product_code'));
+            if ($missingCodes !== []) {
+                throw new RuntimeException('Historical sales requires selected catalog product codes: '.implode(', ', $missingCodes).'.');
             }
             $this->info('Catalog audit passed: 654 products and image paths validated.');
 
@@ -94,13 +92,11 @@ class ResetDevCommand extends Command
             }
             $this->info('PC Builder catalog drafts seeded. Review specifications before publishing predefined builds.');
 
-            if ($this->option('with-sales-history')) {
-                $stage = 'Synthetic historical sales seeding';
-                if ($this->call('db:seed', ['--class' => DevelopmentHistoricalSalesSeeder::class, '--force' => true, '--no-interaction' => true]) !== self::SUCCESS) {
-                    throw new RuntimeException('Historical sales seeding failed.');
-                }
-                $this->info('Synthetic development history seeded: 15 imported products, 4-7 completed orders per month across 48 completed months, distributed across 30 demonstration customers. Current inventory preserved; not verified client sales.');
+            $stage = 'Synthetic historical sales seeding';
+            if ($this->call('db:seed', ['--class' => DevelopmentHistoricalSalesSeeder::class, '--force' => true, '--no-interaction' => true]) !== self::SUCCESS) {
+                throw new RuntimeException('Historical sales seeding failed.');
             }
+            $this->info('Synthetic development history seeded: 15 imported products, 4-7 completed orders per month across 48 completed months, distributed across 30 demonstration customers. Current inventory preserved; not verified client sales.');
             $this->info('Development reset completed.');
 
             return self::SUCCESS;

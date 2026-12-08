@@ -56,7 +56,7 @@ quarterly product/category aggregation and legacy-history rejection regressions.
 Its old account and products intentionally represent the incompatible legacy format;
 it cannot run in local or production environments or clear an already-used identity.
 
-Both development reset variants include these accounts automatically:
+The development reset includes these accounts and synthetic historical sales automatically:
 
 ```shell
 php artisan battlefront:reset-dev
