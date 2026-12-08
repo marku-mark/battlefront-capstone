@@ -9,9 +9,9 @@ use App\Console\Commands\PruneExpiredCustomerSearches;
 use App\Console\Commands\PruneExpiredRecommendationInteractions;
 use App\Console\Commands\PruneWishlistActivities;
 use App\Console\Commands\ReconcilePayMongoOrders;
-use App\Jobs\ProcessPayMongoWebhook;
 use App\Models\PayMongoWebhookInbox;
 use App\Services\CatalogImagePipeline;
+use App\Services\PayMongo\DispatchPaymentRecovery;
 use App\Services\RealCatalogImportService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
@@ -22,18 +22,12 @@ Schedule::command(PruneExpiredCustomerSearches::class)->daily();
 Schedule::command(PruneExpiredRecommendationInteractions::class)->daily();
 Schedule::command(PruneWishlistActivities::class)->daily();
 Schedule::call(static function (): void {
-    PayMongoWebhookInbox::query()
-        ->whereIn('status', ['received', 'unmatched'])
-        ->where(function ($query): void {
-            $query->whereNull('next_check_at')->orWhere('next_check_at', '<=', now());
-        })
+    $dispatch = app(DispatchPaymentRecovery::class);
+    $dispatch->due(PayMongoWebhookInbox::query()->whereIn('status', ['received', 'unmatched']))
         ->orderBy('next_check_at')->orderBy('id')
         ->limit(100)
         ->pluck('id')
-        ->each(static function (int $id): void {
-            PayMongoWebhookInbox::query()->whereKey($id)->update(['next_check_at' => now()->addMinute()]);
-            ProcessPayMongoWebhook::dispatch($id);
-        });
+        ->each($dispatch->inbox(...));
 })->name('paymongo-webhook-inbox-recovery')->everyMinute()->withoutOverlapping(5);
 Schedule::command(ReconcilePayMongoOrders::class)
     ->name('paymongo-overdue-order-reconciliation')

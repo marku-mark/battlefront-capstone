@@ -10,6 +10,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 /**
  * @property CarbonImmutable|null $last_checked_at
  * @property CarbonImmutable|null $next_check_at
+ * @property CarbonImmutable|null $provider_retry_at
+ * @property string|null $dispatch_token
  * @property CarbonImmutable|null $exception_since
  * @property bool $requires_attention
  * @property int $recovery_failures
@@ -53,6 +55,7 @@ class PayMongoFlow extends Model
         return [
             'last_checked_at' => 'immutable_datetime',
             'next_check_at' => 'immutable_datetime',
+            'provider_retry_at' => 'immutable_datetime',
             'exception_since' => 'immutable_datetime',
             'requires_attention' => 'boolean',
             'recovery_failures' => 'integer',

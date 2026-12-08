@@ -3,9 +3,9 @@
 namespace App\Http\Controllers\Administration;
 
 use App\Http\Controllers\Controller;
-use App\Jobs\ReconcilePayMongoOrder;
 use App\Models\Order;
 use App\Services\Order\OrderProcessingService;
+use App\Services\PayMongo\DispatchPaymentRecovery;
 use App\Services\PayMongo\PaymentRecovery;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -25,8 +25,10 @@ class OrderPaymentReconciliationController extends Controller
                 return;
             }
             foreach ($flows as $flow) {
-                $flow->update(['next_check_at' => now()]);
-                ReconcilePayMongoOrder::dispatch($flow->id)->afterCommit();
+                if (! $recovery->isRateLimited($flow)) {
+                    $flow->update(['next_check_at' => now()]);
+                }
+                app(DispatchPaymentRecovery::class)->flow($flow->id);
             }
             $recovery->audit($order->id, 'payment.reconciliation_requested', [], $request->user()->id);
         }, attempts: 3);

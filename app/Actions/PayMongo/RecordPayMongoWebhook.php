@@ -2,9 +2,9 @@
 
 namespace App\Actions\PayMongo;
 
-use App\Jobs\ProcessPayMongoWebhook;
 use App\Models\PayMongoWebhookInbox;
-use Illuminate\Database\QueryException;
+use App\Services\PayMongo\DispatchPaymentRecovery;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 
 class RecordPayMongoWebhook
@@ -18,7 +18,7 @@ class RecordPayMongoWebhook
                 'received_at' => now(),
                 'next_check_at' => now(),
             ]));
-        } catch (QueryException $exception) {
+        } catch (UniqueConstraintViolationException $exception) {
             if (PayMongoWebhookInbox::query()->where('mode', $event['mode'])->where('event_id', $event['event_id'])->exists()) {
                 return false;
             }
@@ -26,7 +26,7 @@ class RecordPayMongoWebhook
             throw $exception;
         }
 
-        ProcessPayMongoWebhook::dispatch($inbox->id)->afterCommit();
+        app(DispatchPaymentRecovery::class)->inbox($inbox->id);
 
         return true;
     }

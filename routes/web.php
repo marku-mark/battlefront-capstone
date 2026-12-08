@@ -207,7 +207,7 @@ Route::middleware(['auth', 'can:use-customer-cart'])->group(function () {
         ->whereNumber('order')
         ->name('orders.cancel.store');
     Route::post('orders/{order}/paymongo/retry', OrderPaymentRetryController::class)
-        ->middleware('throttle:10,1')
+        ->middleware('throttle:paymongo-retry')
         ->whereNumber('order')
         ->name('orders.paymongo.retry');
     Route::post('orders/{order}/payment-proof', CustomerOrderPaymentProofController::class)

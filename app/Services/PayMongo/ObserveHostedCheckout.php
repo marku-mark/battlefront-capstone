@@ -25,11 +25,15 @@ class ObserveHostedCheckout
     public function execute(PayMongoFlow $flow, bool $resumeFailure = false): HostedCheckoutObservation
     {
         return PaymentRecovery::locked($flow->order_id, function () use ($flow, $resumeFailure): HostedCheckoutObservation {
-            $initialFailures = $flow->fresh()->recovery_failures;
+            $flow->refresh();
+            if (app(PaymentRecovery::class)->isRateLimited($flow)) {
+                throw new RuntimeException('PayMongo recovery is waiting for the rate limit to clear.');
+            }
+            $initialFailures = $flow->recovery_failures;
             try {
                 $result = $this->observe($flow->fresh(), $resumeFailure);
                 $current = $flow->fresh();
-                if ($current->status !== 'paid') {
+                if ($current->status !== 'paid' || $current->requires_attention) {
                     $outcome = $current->status === 'closed' ? 'expired' : ($resumeFailure && ! $result->requiresFreshTestSession ? 'awaiting' : ($current->recovery_outcome ?? 'awaiting'));
                     app(PaymentRecovery::class)->observed($current, $outcome);
                 }
@@ -205,6 +209,7 @@ class ObserveHostedCheckout
             return false;
         }
         if ($paid->count() !== 1) {
+            $this->recordPayment->flagAnomaly($flow, (string) $flow->checkout_session_id);
             throw new RuntimeException('Multiple paid attempts require reconciliation.');
         }
 

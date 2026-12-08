@@ -105,6 +105,9 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('api-v1', fn (Request $request): Limit => Limit::perMinute(60)
             ->by('ip:'.$request->ip()));
 
+        RateLimiter::for('paymongo-retry', fn (Request $request): Limit => Limit::perMinute(10)
+            ->by($request->user() === null ? 'ip:'.$request->ip() : 'customer:'.$request->user()->getAuthIdentifier()));
+
         RateLimiter::for('team-email-verification', function (Request $request): array {
             $response = fn (Request $request, array $headers): JsonResponse => response()->json([
                 'message' => 'Too many verification requests. Please wait before trying again.',

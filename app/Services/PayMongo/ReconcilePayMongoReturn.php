@@ -24,7 +24,8 @@ class ReconcilePayMongoReturn
         }
 
         try {
-            $flow = PayMongoFlow::query()->where('order_id', $order->id)->where('active_slot', 'active')->first();
+            $flow = PayMongoFlow::query()->where('order_id', $order->id)->where('active_slot', 'active')
+                ->where('channel', 'hosted_checkout')->whereNotNull('checkout_session_id')->first();
             if ($flow !== null) {
                 app(ObserveHostedCheckout::class)->execute($flow);
             }
@@ -51,11 +52,15 @@ class ReconcilePayMongoReturn
 
         $flow = PayMongoFlow::query()->where('order_id', $order->id)->where('active_slot', 'active')->latest('id')->first();
 
-        if ($flow === null) {
-            return;
+        if ($flow !== null) {
+            PaymentRecovery::locked($order->id, fn () => $this->observeFlow($flow->refresh()));
         }
+    }
 
-        if (! in_array($flow->channel, ['hosted_checkout', 'direct_online_banking', 'direct_qrph'], strict: true)) {
+    public function observeFlow(PayMongoFlow $flow): void
+    {
+        $recovery = app(PaymentRecovery::class);
+        if ($recovery->isRateLimited($flow)) {
             return;
         }
 
@@ -64,6 +69,8 @@ class ReconcilePayMongoReturn
             : $flow->payment_intent_id;
 
         if (! is_string($providerReference)) {
+            $recovery->uncertain($flow, reason: 'missing_provider_reference');
+
             return;
         }
 
@@ -85,7 +92,7 @@ class ReconcilePayMongoReturn
 
             if (! is_array($resource)
                 || data_get($resource, 'id') !== $providerReference
-                || data_get($resource, 'attributes.livemode') !== false) {
+                || data_get($resource, 'attributes.livemode') !== ($flow->mode === 'live')) {
                 throw new RuntimeException('PayMongo returned an unverifiable payment status.');
             }
 
@@ -97,12 +104,9 @@ class ReconcilePayMongoReturn
 
             if ($paidPayments->isEmpty()) {
                 if ($flow->channel === 'hosted_checkout') {
-                    try {
-                        app(ObserveHostedCheckout::class)->execute($flow);
-                    } catch (Throwable) {
-                        PayMongoFlow::query()->whereKey($flow->id)->where('status', 'open')
-                            ->update(['status' => 'reconciliation_required']);
-                    }
+                    app(ObserveHostedCheckout::class)->execute($flow);
+                } else {
+                    $recovery->observed($flow, $flow->status === 'closed' ? 'closed' : 'awaiting');
                 }
                 $operation->update([
                     'status' => 'completed',
@@ -114,8 +118,9 @@ class ReconcilePayMongoReturn
             }
 
             if ($paidPayments->count() > 1) {
-                $flow->update(['status' => 'reconciliation_required']);
-                $operation->update(['status' => 'unknown', 'next_check_at' => now()->addMinute()]);
+                $this->recordPayment->flagAnomaly($flow, $providerReference);
+                $recovery->observed($flow, 'checking');
+                $operation->update(['status' => 'unknown', 'next_check_at' => $flow->fresh()->next_check_at]);
 
                 return;
             }
@@ -131,19 +136,28 @@ class ReconcilePayMongoReturn
                 'method' => data_get($attributes, 'source.type'),
             ];
 
-            if (! is_string($payment['id']) || ! is_int($payment['amount']) || ! is_string($payment['currency'])) {
+            if (! is_string($payment['id']) || $payment['id'] === '' || ! is_int($payment['amount']) || ! is_string($payment['currency'])
+                || ($payment['net_amount'] !== null && ! is_int($payment['net_amount']))
+                || ($payment['method'] !== null && ! is_string($payment['method']))) {
                 throw new RuntimeException('PayMongo returned incomplete payment details.');
             }
 
-            $this->recordPayment->execute($flow, $payment, $this->notifications);
+            $confirmed = $this->recordPayment->execute($flow, $payment, $this->notifications);
+            if (! $confirmed || $flow->fresh()->requires_attention) {
+                $recovery->observed($flow, $confirmed ? 'paid' : 'checking');
+            }
             $operation->update([
-                'status' => 'completed',
+                'status' => $confirmed ? 'completed' : 'unknown',
                 'provider_reference' => $providerReference,
-                'completed_at' => now(),
+                'completed_at' => $confirmed ? now() : null,
+                'next_check_at' => $confirmed ? null : $flow->fresh()->next_check_at,
             ]);
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
             $operation->update(['status' => 'unknown', 'next_check_at' => now()->addMinute()]);
-            $flow->update(['status' => 'reconciliation_required']);
+            $current = $flow->fresh();
+            if ($current->recovery_failures === $flow->recovery_failures) {
+                $recovery->uncertain($current, $exception);
+            }
         }
     }
 }

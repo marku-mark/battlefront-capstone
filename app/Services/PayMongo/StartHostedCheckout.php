@@ -72,6 +72,9 @@ class StartHostedCheckout
 
         $flow = PayMongoFlow::query()->where('order_id', $order->id)->where('active_slot', 'active')->first();
         if ($flow !== null) {
+            if (app(PaymentRecovery::class)->isRateLimited($flow)) {
+                throw new RuntimeException('PayMongo checkout recovery is waiting for the rate limit to clear.');
+            }
             if ($flow->channel !== 'hosted_checkout'
                 || (int) $flow->amount_minor !== $amountMinor
                 || $flow->hosted_payment_method !== $order->hosted_payment_method) {
@@ -126,6 +129,11 @@ class StartHostedCheckout
                 || ! is_string($operation->dispatched_at)
                 || ! Carbon::parse($operation->dispatched_at)->addHours(23)->isFuture()) {
                 throw new RuntimeException('The checkout session reference is unknown and requires reconciliation.');
+            }
+            if ($flow->recovery_reason === 'provider_rate_limit'
+                && is_string($operation->next_check_at)
+                && Carbon::parse($operation->next_check_at)->isFuture()) {
+                throw new RuntimeException('PayMongo checkout recovery is waiting for the rate limit to clear.');
             }
         } else {
             if (! $allowReplacement) {
@@ -198,6 +206,9 @@ class StartHostedCheckout
             DB::transaction(function () use ($flow, $operation, $sessionId, $checkoutUrl): void {
                 $flow->update(['checkout_session_id' => $sessionId, 'checkout_url' => $checkoutUrl, 'status' => 'open']);
                 $operation->update(['status' => 'completed', 'provider_reference' => $sessionId, 'completed_at' => now()]);
+                if ($flow->recovery_reason === 'provider_rate_limit') {
+                    app(PaymentRecovery::class)->observed($flow, 'awaiting');
+                }
             });
 
             Cache::put('paymongo-status-refresh:'.$order->id, true, 5);
@@ -205,11 +216,16 @@ class StartHostedCheckout
             return $checkoutUrl;
         } catch (Throwable $exception) {
             $definitiveFailure = $this->isDefinitiveClientFailure($exception);
+            $rateLimited = $exception instanceof RequestException && $exception->response->status() === 429;
+            if ($rateLimited) {
+                app(PaymentRecovery::class)->uncertain($flow, $exception);
+            } else {
+                $flow->update(['status' => $definitiveFailure ? 'failed' : 'reconciliation_required']);
+            }
             $operation->update([
                 'status' => $definitiveFailure ? 'failed' : 'unknown',
-                'next_check_at' => now()->addMinutes(1),
+                'next_check_at' => $rateLimited ? $flow->refresh()->next_check_at : now()->addMinute(),
             ]);
-            $flow->update(['status' => $definitiveFailure ? 'failed' : 'reconciliation_required']);
 
             throw new RuntimeException('Payment setup is pending reconciliation. Your order is saved and inventory remains reserved.', previous: $exception);
         }

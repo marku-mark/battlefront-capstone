@@ -10,6 +10,10 @@
 - The proposed PayMongo flow is an online payment path. Customers should not upload payment receipts or screenshots; successful payment should be confirmed automatically from authenticated PayMongo event/status evidence.
 - Customer web requires authentication; mobile API has a separate route layer reusing shared business behavior.
 
+## Current release decision
+
+New orders use Hosted Checkout v2 for configured card, GCash, Maya, and QR Ph. The developer's checkout decision of 2026-10-23 disabled new Direct Online Banking orders and retained authenticated recovery for historical direct QR and bank flows. The requirements below record the earlier approved scope. The capstone baseline and manuscript still list Direct Online Banking and need formal reconciliation with the current release decision.
+
 ## Approved first-release functional requirements
 
 1. Use PayMongo Hosted Checkout v2 for card, GCash, Maya, and QR Ph. Integrate Direct Online Banking through its documented PayMongo Payment Intent redirect flow, not by assuming Hosted Checkout support. Offer these methods for delivery and pickup only when the method/bank is available in test mode and activated for the merchant.

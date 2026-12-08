@@ -27,20 +27,17 @@ class RecordPayMongoPayment
                     && is_string($lockedFlow->hosted_payment_method ?? $order->hosted_payment_method)
                     && $payment['method'] !== ($lockedFlow->hosted_payment_method ?? $order->hosted_payment_method))
                 || $order->status->value === 'cancelled'
+                || ($order->payment_status === PaymentStatus::Verified && $lockedFlow->payment_id !== $payment['id'])
                 || ($lockedFlow->payment_id !== null && $lockedFlow->payment_id !== $payment['id'])) {
-                $lockedFlow->operations()->firstOrCreate(['kind' => 'payment_anomaly', 'provider_reference' => $payment['id']], [
-                    'operation_id' => (string) Str::uuid(),
-                    'idempotency_key' => (string) Str::uuid(),
-                    'request_fingerprint' => hash('sha256', json_encode($payment, JSON_THROW_ON_ERROR)),
-                    'status' => 'unknown', 'next_check_at' => now()->addMinutes(15),
-                ]);
-                app(PaymentRecovery::class)->uncertain($lockedFlow, reason: 'financial_anomaly');
+                $this->flagAnomaly($lockedFlow, $payment['id']);
 
                 return false;
             }
 
-            $otherPaidFlow = PayMongoFlow::query()->where('order_id', $order->id)->where('id', '!=', $lockedFlow->id)->whereNotNull('payment_id')->exists();
-            $duplicatePayment = $otherPaidFlow || PayMongoFlow::query()
+            $otherFlows = PayMongoFlow::query()->where('order_id', $order->id)->whereKeyNot($lockedFlow->id);
+            $otherPaidFlow = (clone $otherFlows)->whereNotNull('payment_id')->exists();
+            $replacedFlow = $lockedFlow->status === 'closed' && $otherFlows->where('active_slot', 'active')->exists();
+            $duplicatePayment = $replacedFlow || $otherPaidFlow || PayMongoFlow::query()
                 ->where('payment_id', $payment['id'])
                 ->where('id', '<>', $lockedFlow->id)
                 ->exists()
@@ -50,9 +47,14 @@ class RecordPayMongoPayment
                     ->exists();
 
             if ($duplicatePayment) {
-                $lockedFlow->update(['status' => 'reconciliation_required']);
+                $this->flagAnomaly($lockedFlow, $payment['id']);
 
                 return false;
+            }
+
+            if ($lockedFlow->payment_id === $payment['id'] && $lockedFlow->status === 'paid'
+                && $order->payment_status === PaymentStatus::Verified) {
+                return true;
             }
 
             $lockedFlow->update([
@@ -82,6 +84,23 @@ class RecordPayMongoPayment
             }
 
             return true;
+        }, attempts: 3);
+    }
+
+    public function flagAnomaly(PayMongoFlow $flow, string $reference): void
+    {
+        DB::transaction(function () use ($flow, $reference): void {
+            Order::query()->lockForUpdate()->findOrFail($flow->order_id);
+            $current = PayMongoFlow::query()->lockForUpdate()->findOrFail($flow->id);
+            $operation = $current->operations()->firstOrCreate(['kind' => 'payment_anomaly', 'provider_reference' => $reference], [
+                'operation_id' => (string) Str::uuid(),
+                'idempotency_key' => (string) Str::uuid(),
+                'request_fingerprint' => hash('sha256', $reference),
+                'status' => 'unknown', 'next_check_at' => now()->addMinutes(15),
+            ]);
+            if ($operation->wasRecentlyCreated || ! $current->requires_attention) {
+                app(PaymentRecovery::class)->uncertain($current, reason: 'financial_anomaly');
+            }
         }, attempts: 3);
     }
 }

@@ -230,7 +230,11 @@ class OrderProcessingService
         }
         foreach ($flows as $flow) {
             if (! $this->closeHostedCheckout->execute($orderId, $flow->id)) {
-                app(PaymentRecovery::class)->uncertain($flow->fresh());
+                $current = $flow->fresh();
+                $recovery = app(PaymentRecovery::class);
+                if ($current->recovery_failures === $flow->recovery_failures && ! $recovery->isRateLimited($current)) {
+                    $recovery->uncertain($current);
+                }
                 throw ValidationException::withMessages(['status' => $this->payMongoCancellationBlockedMessage(Order::query()->findOrFail($orderId))]);
             }
             app(PaymentRecovery::class)->observed($flow->fresh(), 'closed');

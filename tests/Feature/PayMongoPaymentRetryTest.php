@@ -134,6 +134,28 @@ test('foreign customers cannot retry', function () {
     Http::assertNothingSent();
 });
 
+test('unrelated requests do not consume the payment retry limit', function () {
+    Http::fake(['https://api.paymongo.com/v1/checkout_sessions/cs_old' => Http::response(['data' => [
+        'id' => 'cs_old', 'attributes' => ['livemode' => false, 'status' => 'active',
+            'checkout_url' => 'https://checkout.paymongo.com/cs_old', 'payments' => []],
+    ]])]);
+    $this->actingAs($this->customer);
+    for ($attempt = 0; $attempt < 10; $attempt++) {
+        $this->postJson(route('wishlist.store'))->assertUnprocessable();
+    }
+
+    for ($attempt = 0; $attempt < 10; $attempt++) {
+        $this->postJson(route('orders.paymongo.retry', $this->order))->assertOk();
+    }
+
+    $this->postJson(route('orders.paymongo.retry', $this->order))
+        ->assertTooManyRequests()->assertHeader('Retry-After');
+    $this->withToken($this->customer->createToken('retry-limit')->plainTextToken)
+        ->postJson(route('api.v1.orders.paymongo.retry', $this->order))
+        ->assertTooManyRequests()->assertHeader('Retry-After');
+    Http::assertSentCount(10);
+});
+
 test('overlapping retries do not call the provider', function () {
     $lock = Cache::lock('paymongo-retry:'.$this->order->id, 120);
     $lock->get();
@@ -271,6 +293,35 @@ test('ambiguous setup errors retain their original operation', function (int $st
         ->and($flow->operations()->firstOrFail()->status)->toBe('unknown');
     Http::assertSentCount(1);
 })->with([408, 409, 429]);
+
+test('rate-limited checkout setup waits and recovers with the same idempotency key', function () {
+    $this->freezeTime();
+    $this->flow->update(['active_slot' => null, 'status' => 'closed']);
+    $checkoutUrl = 'https://checkout.paymongo.com/cs_recovered';
+    Http::fake(['https://api.paymongo.com/v2/checkout_sessions' => Http::sequence()
+        ->push('Too many requests, please try again later.', 429, ['Retry-After' => '120'])
+        ->push(['data' => ['id' => 'cs_recovered', 'attributes' => ['checkout_url' => $checkoutUrl]]])]);
+    $this->actingAs($this->customer);
+    $retry = route('orders.paymongo.retry', $this->order);
+
+    $this->postJson($retry)->assertAccepted();
+    $flow = PayMongoFlow::query()->latest('id')->firstOrFail();
+    $operation = $flow->operations()->firstOrFail();
+    $this->travel(1)->minute();
+    $this->postJson($retry)->assertAccepted();
+    app()->call([new ReconcilePayMongoOrder($flow->id), 'handle']);
+    Http::assertSentCount(1);
+
+    $this->travel(1)->minute();
+    $this->postJson($retry)->assertOk()->assertJsonPath('payment.checkout_url', $checkoutUrl);
+
+    expect($flow->fresh()->status)->toBe('open');
+    expect($flow->fresh()->recovery_reason)->toBeNull();
+    expect($operation->fresh()->status)->toBe('completed');
+    expect($flow->operations()->count())->toBe(1);
+    expect(Http::recorded()->map(fn (array $exchange) => $exchange[0]->header('Idempotency-Key')[0])->all())
+        ->toBe([$operation->idempotency_key, $operation->idempotency_key]);
+});
 
 test('confirmed failure shows retry and successful resume switches back to continue', function () {
     Http::fake(['https://api.paymongo.com/v1/checkout_sessions/cs_old' => Http::response(['data' => [

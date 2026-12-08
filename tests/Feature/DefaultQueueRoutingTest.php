@@ -8,6 +8,7 @@ use App\Jobs\SendExpoNotification;
 use App\Jobs\SyncCatalogProjection;
 use App\Jobs\SyncFaqProjection;
 use App\Models\PayMongoWebhookInbox;
+use App\Services\PayMongo\DispatchPaymentRecovery;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Queue;
 
@@ -50,7 +51,8 @@ test('scheduled webhook recovery sends due events to the configured default queu
 
     $job = Queue::pop();
     expect($job?->resolveName())->toBe(ProcessPayMongoWebhook::class);
-    expect($inbox->fresh()->next_check_at)->toBe(now()->addMinute()->toDateTimeString());
+    expect($inbox->fresh()->next_check_at)->toBeNull()
+        ->and($inbox->fresh()->dispatch_expires_at)->toBe(now()->addMinutes(5)->toDateTimeString());
 });
 
 test('scheduled webhook recovery waits for the pending job before retrying an inbox event', function () {
@@ -65,7 +67,7 @@ test('scheduled webhook recovery waits for the pending job before retrying an in
         'received_at' => now(),
     ]);
     $recovery = collect(app(Schedule::class)->events())->sole('description', 'paymongo-webhook-inbox-recovery');
-    ProcessPayMongoWebhook::dispatch($inbox->id);
+    app(DispatchPaymentRecovery::class)->inbox($inbox->id);
 
     $recovery->run(app());
     $this->travel(1)->minute();

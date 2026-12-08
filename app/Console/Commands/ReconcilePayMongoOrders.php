@@ -2,8 +2,8 @@
 
 namespace App\Console\Commands;
 
-use App\Jobs\ReconcilePayMongoOrder;
 use App\Models\PayMongoFlow;
+use App\Services\PayMongo\DispatchPaymentRecovery;
 use Illuminate\Console\Command;
 
 class ReconcilePayMongoOrders extends Command
@@ -12,11 +12,10 @@ class ReconcilePayMongoOrders extends Command
 
     protected $description = 'Recover due PayMongo payments and safely close overdue unpaid orders';
 
-    public function handle(): int
+    public function handle(DispatchPaymentRecovery $dispatch): int
     {
-        $flows = PayMongoFlow::query()
+        $flows = $dispatch->due(PayMongoFlow::query())
             ->whereIn('channel', ['hosted_checkout', 'direct_online_banking', 'direct_qrph'])
-            ->where(fn ($query) => $query->whereNull('next_check_at')->orWhere('next_check_at', '<=', now()))
             ->where(function ($query): void {
                 $query->where('requires_attention', true)
                     ->orWhere(function ($pending): void {
@@ -24,12 +23,9 @@ class ReconcilePayMongoOrders extends Command
                             ->whereHas('order', fn ($order) => $order->where('status', 'pending')->where('payment_status', 'pending'));
                     });
             })
-            ->orderBy('next_check_at')->orderBy('id')->limit(100)->get();
+            ->orderBy('next_check_at')->orderBy('id')->limit(100)->pluck('id');
 
-        foreach ($flows as $flow) {
-            $flow->update(['next_check_at' => now()->addMinute()]);
-            ReconcilePayMongoOrder::dispatch($flow->id);
-        }
+        $flows->each($dispatch->flow(...));
 
         return self::SUCCESS;
     }

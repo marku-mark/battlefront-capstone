@@ -2,11 +2,13 @@
 
 use App\Enums\OrderStatus;
 use App\Enums\PaymentMethod;
+use App\Jobs\ProcessPayMongoWebhook;
 use App\Jobs\ReconcilePayMongoOrder;
 use App\Models\Inventory;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\PayMongoFlow;
+use App\Models\PayMongoWebhookInbox;
 use App\Models\User;
 use App\Repositories\Order\AdministratorOrderRepository;
 use App\Services\AdministratorOrderPresenter;
@@ -15,6 +17,7 @@ use App\Services\Notifications\OrderNotificationPublisher;
 use App\Services\Order\OrderProcessingService;
 use App\Services\PayMongo\ObserveHostedCheckout;
 use App\Services\PayMongo\PaymentRecovery;
+use App\Services\PayMongo\ReconcilePayMongoReturn;
 use App\Services\PayMongo\RecordPayMongoPayment;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
@@ -142,6 +145,89 @@ test('provider rate limits delay further work', function () {
     Http::fake(['*' => Http::response([], 429, ['Retry-After' => '1800'])]);
     runPaymentRecovery($this->flow);
     expect($this->flow->fresh()->next_check_at->greaterThanOrEqualTo(now()->addMinutes(29)))->toBeTrue();
+});
+
+test('customer refresh, cancellation and administrator reconciliation respect the provider cooldown', function () {
+    Bus::fake();
+    $this->freezeTime();
+    Http::fake(['*' => Http::response([], 429, ['Retry-After' => '1800'])]);
+    runPaymentRecovery($this->flow);
+    $deadline = $this->flow->fresh()->next_check_at;
+
+    app(ReconcilePayMongoReturn::class)->refreshHosted($this->order);
+    $this->actingAs($this->actor)->post(route('administration.orders.payment-reconciliation.store', $this->order))->assertRedirect();
+    expect(fn () => app(OrderProcessingService::class)->cancelForCustomer($this->customer, $this->order->id))
+        ->toThrow(ValidationException::class);
+    runPaymentRecovery($this->flow);
+
+    Http::assertSentCount(1);
+    Bus::assertNotDispatched(ReconcilePayMongoOrder::class);
+    expect($this->flow->fresh()->next_check_at->equalTo($deadline))->toBeTrue()
+        ->and($this->flow->fresh()->recovery_failures)->toBe(1);
+});
+
+test('a hosted paid event cannot use the intent of another checkout', function () {
+    $this->flow->update(['payment_intent_id' => 'pi_first_checkout']);
+    $otherOrder = Order::factory()->for($this->customer)->create([
+        'payment_method' => PaymentMethod::Online, 'payment_origin' => 'paymongo',
+    ]);
+    $otherFlow = $this->flow->replicate(['active_slot', 'payment_intent_id']);
+    $otherFlow->fill(['order_id' => $otherOrder->id, 'checkout_session_id' => 'cs_other_checkout'])->save();
+    $inbox = PayMongoWebhookInbox::query()->create([
+        'mode' => 'test', 'event_id' => 'evt_conflicting_checkout', 'event_type' => 'checkout_session.payment.paid',
+        'resource_id' => $otherFlow->checkout_session_id, 'received_at' => now(),
+        'verified_data' => ['attributes' => ['payment_intent_id' => $this->flow->payment_intent_id, 'payments' => [
+            ['id' => 'pay_conflict', 'status' => 'paid', 'amount' => 10000, 'currency' => 'PHP', 'method' => 'gcash'],
+        ]]],
+    ]);
+
+    app()->call([new ProcessPayMongoWebhook($inbox->id), 'handle']);
+
+    expect($inbox->fresh()->status)->toBe('quarantined')
+        ->and($this->flow->fresh()->requires_attention)->toBeTrue()
+        ->and($otherFlow->fresh()->requires_attention)->toBeTrue()
+        ->and($this->order->fresh()->payment_status->value)->toBe('pending')
+        ->and($otherOrder->fresh()->payment_status->value)->toBe('pending');
+});
+
+test('multiple paid entries in one webhook raise an exception before verifying the order', function () {
+    $payment = ['id' => 'pay_first', 'status' => 'paid', 'amount' => 10000, 'currency' => 'PHP', 'method' => 'gcash'];
+    $inbox = PayMongoWebhookInbox::query()->create([
+        'mode' => 'test', 'event_id' => 'evt_multiple_paid_entries', 'event_type' => 'checkout_session.payment.paid',
+        'resource_id' => $this->flow->checkout_session_id, 'received_at' => now(),
+        'verified_data' => ['attributes' => ['payments' => [$payment, array_replace($payment, ['id' => 'pay_second'])]]],
+    ]);
+
+    app()->call([new ProcessPayMongoWebhook($inbox->id), 'handle']);
+
+    expect($inbox->fresh()->status)->toBe('quarantined')
+        ->and($this->flow->fresh()->recovery_reason)->toBe('financial_anomaly')
+        ->and($this->flow->fresh()->requires_attention)->toBeTrue()
+        ->and($this->order->fresh()->payment_status->value)->toBe('pending');
+});
+
+test('scheduled reconciliation observes the selected historical QR flow after another flow has paid', function () {
+    $historical = $this->flow;
+    $historical->update([
+        'channel' => 'direct_qrph', 'status' => 'closed', 'active_slot' => null, 'checkout_session_id' => null,
+        'payment_intent_id' => 'pi_historical_qr', 'requires_attention' => true,
+    ]);
+    $paidFlow = $historical->replicate(['payment_intent_id', 'requires_attention']);
+    $paidFlow->fill(['channel' => 'hosted_checkout', 'status' => 'paid', 'checkout_session_id' => 'cs_newer_paid', 'payment_id' => 'pay_newer'])->save();
+    $this->order->update(['payment_status' => 'verified']);
+    Http::fake(['*/payment_intents/pi_historical_qr' => Http::response(['data' => [
+        'id' => 'pi_historical_qr', 'attributes' => ['livemode' => false, 'payments' => [[
+            'id' => 'pay_historical', 'attributes' => ['status' => 'paid', 'amount' => 10000, 'currency' => 'PHP', 'source' => ['type' => 'qrph']],
+        ]]],
+    ]])]);
+
+    runPaymentRecovery($historical);
+
+    Http::assertSentCount(1);
+    expect($historical->fresh()->recovery_reason)->toBe('financial_anomaly')
+        ->and($historical->fresh()->requires_attention)->toBeTrue()
+        ->and($paidFlow->fresh()->payment_id)->toBe('pay_newer')
+        ->and($this->stock->fresh()->quantity)->toBe(7);
 });
 
 test('processing payment blocks expiry even when the session payments are stale', function () {

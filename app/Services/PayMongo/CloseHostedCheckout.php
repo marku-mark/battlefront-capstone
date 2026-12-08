@@ -6,6 +6,7 @@ use App\Models\Order;
 use App\Models\PayMongoFlow;
 use App\Models\PayMongoOperation;
 use App\Services\Notifications\OrderNotificationPublisher;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -43,6 +44,10 @@ class CloseHostedCheckout
 
             if ($flow === null || $flow->status === 'closed') {
                 return $flow;
+            }
+
+            if (app(PaymentRecovery::class)->isRateLimited($flow)) {
+                return null;
             }
 
             if ($flow->status === 'failed' && $flow->checkout_session_id === null && $flow->payment_intent_id === null) {
@@ -97,7 +102,8 @@ class CloseHostedCheckout
                 return false;
             }
 
-            if (! $this->hasOnlySafeToExpireAttempts($session)) {
+            if (! in_array(data_get($session, 'attributes.status'), ['active', 'expired'], true)
+                || ! $this->hasOnlySafeToExpireAttempts($session)) {
                 app(PaymentRecovery::class)->uncertain($flow);
 
                 return false;
@@ -120,6 +126,7 @@ class CloseHostedCheckout
                     $operation->update(['status' => 'completed', 'completed_at' => now(), 'provider_reference' => $flow->checkout_session_id]);
                 } catch (Throwable $exception) {
                     $operation->update(['status' => 'unknown', 'next_check_at' => now()->addMinute()]);
+                    $this->abortOnRateLimit($exception);
                 }
 
                 $session = $this->retrieve($flow->checkout_session_id);
@@ -155,7 +162,7 @@ class CloseHostedCheckout
                 return true;
             }, attempts: 3);
         } catch (Throwable $exception) {
-            app(PaymentRecovery::class)->uncertain($flow);
+            app(PaymentRecovery::class)->uncertain($flow, $exception);
 
             return false;
         }
@@ -165,7 +172,7 @@ class CloseHostedCheckout
     {
         try {
             $intent = $this->retrievePaymentIntent((string) $flow->payment_intent_id);
-            if ($this->applyPaidIntentPayment($flow, $intent)) {
+            if ($this->applyPaidPayment($flow, $intent)) {
                 return false;
             }
 
@@ -193,12 +200,14 @@ class CloseHostedCheckout
                 $this->client->ordersApiRequest()
                     ->post('/v1/payment_intents/'.$flow->payment_intent_id.'/cancel')
                     ->throw();
-            } catch (Throwable) {
+            } catch (Throwable $exception) {
                 // Re-read below: a payment or another terminal transition may have won.
+                $operation->update(['status' => 'unknown', 'next_check_at' => now()->addMinute()]);
+                $this->abortOnRateLimit($exception);
             }
 
             $intent = $this->retrievePaymentIntent((string) $flow->payment_intent_id);
-            if ($this->applyPaidIntentPayment($flow, $intent)) {
+            if ($this->applyPaidPayment($flow, $intent)) {
                 return false;
             }
 
@@ -216,8 +225,8 @@ class CloseHostedCheckout
             ]);
 
             return $this->markClosed($flow);
-        } catch (Throwable) {
-            app(PaymentRecovery::class)->uncertain($flow);
+        } catch (Throwable $exception) {
+            app(PaymentRecovery::class)->uncertain($flow, $exception);
 
             return false;
         }
@@ -238,7 +247,7 @@ class CloseHostedCheckout
                 throw new RuntimeException('PayMongo QR Ph intent could not be verified.');
             }
 
-            if ($this->applyPaidIntentPayment($flow, $intent)) {
+            if ($this->applyPaidPayment($flow, $intent)) {
                 return false;
             }
 
@@ -265,15 +274,17 @@ class CloseHostedCheckout
                 $this->client->request()
                     ->post('/v1/payment_intents/'.$flow->payment_intent_id.'/cancel')
                     ->throw();
-            } catch (Throwable) {
+            } catch (Throwable $exception) {
                 // Re-read below; a payment or terminal transition may have won.
+                $operation->update(['status' => 'unknown', 'next_check_at' => now()->addMinute()]);
+                $this->abortOnRateLimit($exception);
             }
 
             $intent = $this->client->request()
                 ->get('/v1/payment_intents/'.$flow->payment_intent_id)
                 ->throw()
                 ->json('data');
-            if ($this->applyPaidIntentPayment($flow, $intent)) {
+            if ($this->applyPaidPayment($flow, $intent)) {
                 return false;
             }
             if (data_get($intent, 'attributes.status') !== 'cancelled') {
@@ -290,8 +301,8 @@ class CloseHostedCheckout
             ]);
 
             return $this->markClosed($flow);
-        } catch (Throwable) {
-            app(PaymentRecovery::class)->uncertain($flow);
+        } catch (Throwable $exception) {
+            app(PaymentRecovery::class)->uncertain($flow, $exception);
 
             return false;
         }
@@ -332,38 +343,11 @@ class CloseHostedCheckout
         return $intent;
     }
 
-    /** @param array<string, mixed> $intent */
-    private function applyPaidIntentPayment(PayMongoFlow $flow, array $intent): bool
+    private function abortOnRateLimit(Throwable $exception): void
     {
-        $payments = data_get($intent, 'attributes.payments', []);
-        $payments = is_array($payments) ? $payments : [];
-        $paid = collect($payments)
-            ->first(static fn (mixed $payment): bool => is_array($payment)
-                && data_get($payment, 'attributes.status') === 'paid');
-
-        if (! is_array($paid)) {
-            return false;
+        if ($exception instanceof RequestException && $exception->response->status() === 429) {
+            throw $exception;
         }
-
-        $attributes = data_get($paid, 'attributes', []);
-        $payment = [
-            'id' => data_get($paid, 'id'),
-            'status' => data_get($attributes, 'status'),
-            'amount' => data_get($attributes, 'amount'),
-            'net_amount' => data_get($attributes, 'net_amount'),
-            'currency' => data_get($attributes, 'currency'),
-            'method' => data_get($attributes, 'source.type'),
-        ];
-
-        if (! is_string($payment['id']) || ! is_int($payment['amount']) || ! is_string($payment['currency'])) {
-            app(PaymentRecovery::class)->uncertain($flow);
-
-            return true;
-        }
-
-        $this->recordPayment->execute($flow, $payment, $this->notifications);
-
-        return true;
     }
 
     /** @return array<string, mixed> */
@@ -405,9 +389,9 @@ class CloseHostedCheckout
     {
         $payments = data_get($session, 'attributes.payments', []);
         $payments = is_array($payments) ? $payments : [];
-        $paid = collect($payments)
-            ->first(static fn (mixed $payment): bool => is_array($payment)
-                && data_get($payment, 'attributes.status') === 'paid');
+        $paidPayments = collect($payments)->filter(static fn (mixed $payment): bool => is_array($payment)
+            && data_get($payment, 'attributes.status') === 'paid');
+        $paid = $paidPayments->first();
 
         if (! is_array($paid)) {
             return false;
@@ -423,13 +407,17 @@ class CloseHostedCheckout
             'method' => data_get($attributes, 'source.type'),
         ];
 
-        if (! is_string($payment['id']) || ! is_int($payment['amount']) || ! is_string($payment['currency'])) {
-            app(PaymentRecovery::class)->uncertain($flow);
+        if ($paidPayments->unique(fn (array $item): array => [
+            data_get($item, 'id'), data_get($item, 'attributes.amount'), data_get($item, 'attributes.currency'), data_get($item, 'attributes.source.type'),
+        ])->count() > 1 || ! is_string($payment['id']) || $payment['id'] === '' || ! is_int($payment['amount'])
+            || ! is_string($payment['currency']) || ($payment['net_amount'] !== null && ! is_int($payment['net_amount']))
+            || ($payment['method'] !== null && ! is_string($payment['method']))) {
+            $this->recordPayment->flagAnomaly($flow, (string) data_get($session, 'id'));
 
             return true;
         }
 
-        $recorded = $this->recordPayment->execute($flow, $payment, $this->notifications);
+        $this->recordPayment->execute($flow, $payment, $this->notifications);
 
         return true;
     }

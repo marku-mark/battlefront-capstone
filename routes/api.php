@@ -154,7 +154,7 @@ Route::prefix('v1')
             Route::post('orders/{order}/cancel', OrderCancellationController::class)
                 ->whereNumber('order')->name('orders.cancel.store');
             Route::post('orders/{order}/paymongo/retry', OrderPaymentRetryController::class)
-                ->middleware('throttle:10,1')
+                ->middleware('throttle:paymongo-retry')
                 ->whereNumber('order')->name('orders.paymongo.retry');
             Route::get('orders/{order}', [OrderController::class, 'show'])
                 ->whereNumber('order')->name('orders.show');

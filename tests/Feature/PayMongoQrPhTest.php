@@ -227,7 +227,7 @@ it('clears an expired QR after a signed provider event', function () {
         'CONTENT_TYPE' => 'application/json',
     ], $payload)->assertAccepted();
     $inbox = PayMongoWebhookInbox::query()->where('event_id', 'evt_test_qr_expired')->firstOrFail();
-    app(ProcessPayMongoWebhook::class, ['inboxId' => $inbox->id])->handle(
+    Bus::dispatched(ProcessPayMongoWebhook::class)->sole()->handle(
         app(OrderNotificationPublisher::class),
         app(RecordPayMongoPayment::class),
     );

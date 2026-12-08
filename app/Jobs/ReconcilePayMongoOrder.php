@@ -3,9 +3,11 @@
 namespace App\Jobs;
 
 use App\Enums\OrderStatus;
+use App\Exceptions\PayMongoRecoveryInProgress;
 use App\Models\PayMongoFlow;
 use App\Models\User;
 use App\Services\Order\OrderProcessingService;
+use App\Services\PayMongo\DispatchPaymentRecovery;
 use App\Services\PayMongo\ObserveHostedCheckout;
 use App\Services\PayMongo\PaymentRecovery;
 use App\Services\PayMongo\ReconcilePayMongoReturn;
@@ -28,11 +30,16 @@ class ReconcilePayMongoOrder implements ShouldBeUnique, ShouldQueue
 
     public int $uniqueFor = 120;
 
-    public function __construct(public readonly int $flowId) {}
+    public ?string $dispatchToken = null;
+
+    public function __construct(public readonly int $flowId, ?string $dispatchToken = null)
+    {
+        $this->dispatchToken = $dispatchToken;
+    }
 
     public function uniqueId(): string
     {
-        return (string) $this->flowId;
+        return $this->dispatchToken ?? (string) $this->flowId;
     }
 
     /** @return list<int> */
@@ -44,7 +51,7 @@ class ReconcilePayMongoOrder implements ShouldBeUnique, ShouldQueue
     public function handle(OrderProcessingService $processing, PaymentRecovery $recovery): void
     {
         $flow = PayMongoFlow::query()->find($this->flowId);
-        if ($flow === null || ! in_array($flow->channel, ['hosted_checkout', 'direct_online_banking', 'direct_qrph'], true)) {
+        if ($flow === null || $flow->dispatch_token !== $this->dispatchToken) {
             return;
         }
         $initialFailures = $flow->recovery_failures;
@@ -52,7 +59,9 @@ class ReconcilePayMongoOrder implements ShouldBeUnique, ShouldQueue
             PaymentRecovery::locked($flow->order_id, function () use ($flow, $processing, $recovery, $initialFailures): void {
                 $flow->refresh();
                 $order = $flow->order;
-                if ($order === null || ($flow->status === 'paid' && ! $flow->requires_attention)) {
+                if ($flow->dispatch_token !== $this->dispatchToken || $recovery->isRateLimited($flow)
+                    || ! in_array($flow->channel, ['hosted_checkout', 'direct_online_banking', 'direct_qrph'], true)
+                    || $order === null || ($flow->status === 'paid' && ! $flow->requires_attention)) {
                     return;
                 }
                 if ($order->status === OrderStatus::Pending && $order->payment_status->value === 'pending'
@@ -72,6 +81,11 @@ class ReconcilePayMongoOrder implements ShouldBeUnique, ShouldQueue
 
                     return;
                 }
+                if ($flow->status === 'closed' && ! $flow->requires_attention) {
+                    $recovery->observed($flow, 'closed');
+
+                    return;
+                }
                 if ($flow->status === 'failed' && $flow->checkout_session_id === null && $flow->payment_intent_id === null
                     && $flow->operations()->where('kind', 'create_checkout_session')->where('status', 'failed')->exists()) {
                     $recovery->observed($flow, 'failed');
@@ -81,10 +95,14 @@ class ReconcilePayMongoOrder implements ShouldBeUnique, ShouldQueue
                 if ($flow->channel === 'hosted_checkout' && $flow->checkout_session_id !== null) {
                     app(ObserveHostedCheckout::class)->execute($flow);
                 } elseif ($flow->channel === 'hosted_checkout' && $flow->merchant_cutoff_at->isFuture()
-                    && $order->status === OrderStatus::Pending && $order->payment_closure_requested_at === null) {
+                    && $flow->active_slot === 'active' && $order->status === OrderStatus::Pending
+                    && $order->payment_status->value === 'pending' && $order->payment_closure_requested_at === null
+                    && $flow->operations()->where('kind', 'create_checkout_session')->whereIn('status', ['pending', 'dispatched', 'unknown'])->exists()) {
                     app(StartHostedCheckout::class)->execute($order, allowReplacement: false);
                 } else {
-                    app(ReconcilePayMongoReturn::class)->execute($order);
+                    app(ReconcilePayMongoReturn::class)->observeFlow($flow);
+
+                    return;
                 }
                 $fresh = $flow->fresh();
                 if ($fresh->status === 'reconciliation_required') {
@@ -95,19 +113,36 @@ class ReconcilePayMongoOrder implements ShouldBeUnique, ShouldQueue
                     $recovery->observed($fresh, $fresh->status === 'paid' ? 'paid' : 'awaiting');
                 }
             });
+        } catch (PayMongoRecoveryInProgress) {
+            if ($this->job !== null) {
+                $this->release(15);
+            }
+
+            return;
         } catch (Throwable $exception) {
             $fresh = $flow->fresh();
-            if ($fresh->status !== 'paid' && ($fresh->next_check_at === null || $fresh->next_check_at->lessThanOrEqualTo(now()))) {
-                $recovery->uncertain($fresh, $exception);
+            if ($fresh !== null && $fresh->dispatch_token === $this->dispatchToken && $fresh->status !== 'paid'
+                && $fresh->recovery_failures === $initialFailures && ! $recovery->isRateLimited($fresh)) {
+                $recovery->uncertain($fresh, $exception, 'worker_failure');
             }
         }
+        DispatchPaymentRecovery::release($flow, $this->dispatchToken);
     }
 
     public function failed(?Throwable $exception): void
     {
         $flow = PayMongoFlow::query()->find($this->flowId);
-        if ($flow !== null) {
-            app(PaymentRecovery::class)->uncertain($flow, $exception, 'worker_failure');
+        if ($flow !== null && $flow->dispatch_token === $this->dispatchToken) {
+            try {
+                PaymentRecovery::locked($flow->order_id, function () use ($flow, $exception): void {
+                    if ($flow->refresh()->dispatch_token === $this->dispatchToken) {
+                        app(PaymentRecovery::class)->uncertain($flow, $exception, 'worker_failure');
+                        DispatchPaymentRecovery::release($flow, $this->dispatchToken);
+                    }
+                });
+            } catch (PayMongoRecoveryInProgress) {
+                // A concurrent worker owns the flow. Its claim expires if that worker stops.
+            }
         }
     }
 }

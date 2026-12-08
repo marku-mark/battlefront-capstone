@@ -2,13 +2,13 @@
 
 namespace App\Services\PayMongo;
 
+use App\Exceptions\PayMongoRecoveryInProgress;
 use App\Models\Order;
 use App\Models\PayMongoFlow;
 use Closure;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use RuntimeException;
 use Throwable;
 
 class PaymentRecovery
@@ -23,7 +23,7 @@ class PaymentRecovery
         }
         $lock = Cache::lock('paymongo-order:'.$orderId, 120);
         if (! $lock->get()) {
-            throw new RuntimeException('Payment recovery is already in progress.');
+            throw new PayMongoRecoveryInProgress('Payment recovery is already in progress.');
         }
         self::$held[$orderId] = true;
         try {
@@ -50,9 +50,16 @@ class PaymentRecovery
             $current->update([
                 'recovery_outcome' => $outcome, 'recovery_reason' => null,
                 'last_checked_at' => now(), 'next_check_at' => now()->addMinute(),
+                'provider_retry_at' => null,
                 'exception_since' => null, 'recovery_failures' => 0, 'requires_attention' => false,
             ]);
         });
+    }
+
+    public function isRateLimited(PayMongoFlow $flow): bool
+    {
+        return $flow->provider_retry_at?->isFuture() === true
+            || ($flow->recovery_reason === 'provider_rate_limit' && $flow->next_check_at?->isFuture() === true);
     }
 
     public function uncertain(PayMongoFlow $flow, ?Throwable $exception = null, string $reason = 'provider_uncertain'): void
@@ -60,11 +67,12 @@ class PaymentRecovery
         DB::transaction(function () use ($flow, $exception, $reason): void {
             Order::query()->lockForUpdate()->findOrFail($flow->order_id);
             $current = PayMongoFlow::query()->lockForUpdate()->findOrFail($flow->id);
-            if ($current->status === 'paid' && $reason !== 'financial_anomaly') {
+            if ($current->status === 'paid' && ! $current->requires_attention && $reason !== 'financial_anomaly') {
                 return;
             }
             $failures = $current->recovery_failures + 1;
             $minutes = [1, 2, 5, 15][min($failures - 1, 3)];
+            $providerRetryAt = $current->provider_retry_at;
             if ($exception instanceof RequestException) {
                 $status = $exception->response->status();
                 if (in_array($status, [401, 403], true)) {
@@ -76,20 +84,27 @@ class PaymentRecovery
                     $delay = $exception->response->header('Retry-After');
                     if (ctype_digit((string) $delay)) {
                         $minutes = max($minutes, (int) ceil((int) $delay / 60));
-                    } elseif (strtotime($delay) !== false) {
-                        $minutes = max($minutes, (int) ceil((strtotime($delay) - time()) / 60));
+                    } elseif (($retryAt = strtotime($delay)) !== false) {
+                        $minutes = max($minutes, (int) ceil(($retryAt - now()->getTimestamp()) / 60));
                     }
+                    $providerRetryAt = max($providerRetryAt, now()->addMinutes($minutes));
                 }
             }
             $since = $current->exception_since ?? now();
             $attention = $current->requires_attention || $reason === 'financial_anomaly'
                 || $reason === 'provider_configuration' || $since->lessThanOrEqualTo(now()->subMinutes(15));
             $newException = $attention && ! $current->requires_attention;
+            $nextCheck = now()->addMinutes($minutes);
+            if ($current->recovery_reason === 'provider_rate_limit' && $current->next_check_at?->greaterThan($nextCheck)) {
+                $nextCheck = $current->next_check_at;
+                $providerRetryAt = max($providerRetryAt, $nextCheck);
+            }
             $current->update([
-                'status' => 'reconciliation_required', 'recovery_outcome' => 'checking',
+                'status' => $current->status === 'paid' ? 'paid' : 'reconciliation_required', 'recovery_outcome' => 'checking',
                 'recovery_reason' => $current->recovery_reason === 'financial_anomaly' ? 'financial_anomaly' : $reason,
                 'exception_since' => $since, 'recovery_failures' => $failures,
-                'next_check_at' => now()->addMinutes($minutes), 'requires_attention' => $attention,
+                'next_check_at' => max($nextCheck, $providerRetryAt), 'provider_retry_at' => $providerRetryAt,
+                'requires_attention' => $attention,
             ]);
             if ($newException) {
                 $this->audit($flow->order_id, 'payment.recovery_exception', ['flow_id' => $flow->id, 'reason' => $reason]);
