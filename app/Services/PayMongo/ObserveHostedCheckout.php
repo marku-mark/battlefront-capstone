@@ -61,6 +61,9 @@ class ObserveHostedCheckout
         if (! is_array($payments)) {
             throw new RuntimeException('PayMongo payment attempts could not be verified.');
         }
+        if ($this->recordPaidPayment($flow, $payments)) {
+            return new HostedCheckoutObservation(null, paymentVerified: true);
+        }
         $intentId = data_get($session, 'attributes.payment_intent.id');
         if (data_get($session, 'attributes.status') === 'active' && is_string($intentId)) {
             $intent = $this->client->request()->get('/v1/payment_intents/'.$intentId)->throw()->json('data');
@@ -72,25 +75,11 @@ class ObserveHostedCheckout
                 throw new RuntimeException('Payment intent state could not be verified.');
             }
             data_set($session, 'attributes.payment_intent', $intent);
-            $payments = array_merge($payments, data_get($intent, 'attributes.payments', []));
-        }
-        $paid = collect($payments)
-            ->first(static fn (mixed $payment): bool => is_array($payment)
-                && data_get($payment, 'attributes.status') === 'paid');
-        if (is_array($paid)) {
-            $attributes = data_get($paid, 'attributes', []);
-            $payment = [
-                'id' => data_get($paid, 'id'),
-                'status' => data_get($attributes, 'status'),
-                'amount' => data_get($attributes, 'amount'),
-                'net_amount' => data_get($attributes, 'net_amount'),
-                'currency' => data_get($attributes, 'currency'),
-                'method' => data_get($attributes, 'source.type'),
-            ];
-            if (is_string($payment['id']) && is_int($payment['amount']) && is_string($payment['currency'])) {
-                $this->recordPayment->execute($flow, $payment, $this->notifications);
+            $intentPayments = data_get($intent, 'attributes.payments', []);
+            if ($this->recordPaidPayment($flow, $intentPayments)) {
+                return new HostedCheckoutObservation(null, paymentVerified: true);
             }
-            throw new RuntimeException('PayMongo confirms payment. Order status is being reconciled.');
+            $payments = array_merge($payments, $intentPayments);
         }
 
         $flow->update(['recovery_outcome' => 'awaiting']);
@@ -205,6 +194,39 @@ class ObserveHostedCheckout
         }
 
         throw new RuntimeException('PayMongo checkout state requires reconciliation.');
+    }
+
+    /** @param array<array-key, mixed> $payments */
+    private function recordPaidPayment(PayMongoFlow $flow, array $payments): bool
+    {
+        $paid = collect($payments)->filter(static fn (mixed $payment): bool => is_array($payment)
+            && data_get($payment, 'attributes.status') === 'paid');
+        if ($paid->isEmpty()) {
+            return false;
+        }
+        if ($paid->count() !== 1) {
+            throw new RuntimeException('Multiple paid attempts require reconciliation.');
+        }
+
+        $resource = $paid->first();
+        $id = data_get($resource, 'id');
+        $amount = data_get($resource, 'attributes.amount');
+        $netAmount = data_get($resource, 'attributes.net_amount');
+        $currency = data_get($resource, 'attributes.currency');
+        $method = data_get($resource, 'attributes.source.type');
+        if (! is_string($id) || $id === '' || ! is_int($amount) || ! is_string($currency)
+            || ($netAmount !== null && ! is_int($netAmount)) || ($method !== null && ! is_string($method))) {
+            throw new RuntimeException('PayMongo returned incomplete payment details.');
+        }
+
+        if (! $this->recordPayment->execute($flow, [
+            'id' => $id, 'status' => 'paid', 'amount' => $amount, 'net_amount' => $netAmount,
+            'currency' => $currency, 'method' => $method,
+        ], $this->notifications)) {
+            throw new RuntimeException('PayMongo payment evidence requires reconciliation.');
+        }
+
+        return true;
     }
 
     private function recordOutcome(PayMongoFlow $flow, string $kind, string $reference, string $outcome = 'failed'): void

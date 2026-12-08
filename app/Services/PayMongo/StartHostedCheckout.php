@@ -22,7 +22,7 @@ class StartHostedCheckout
         private readonly PayMongoClient $client,
     ) {}
 
-    public function execute(Order $order, bool $allowReplacement = true): string
+    public function execute(Order $order, bool $allowReplacement = true): ?string
     {
         $lock = Cache::lock('paymongo-hosted:'.$order->id, 120);
         if (! $lock->get()) {
@@ -30,13 +30,13 @@ class StartHostedCheckout
         }
 
         try {
-            return PaymentRecovery::locked($order->id, fn (): string => $this->start($order->fresh(), $allowReplacement));
+            return PaymentRecovery::locked($order->id, fn (): ?string => $this->start($order->fresh(), $allowReplacement));
         } finally {
             $lock->release();
         }
     }
 
-    private function start(Order $order, bool $allowReplacement): string
+    private function start(Order $order, bool $allowReplacement): ?string
     {
         if ($order->payment_method !== PaymentMethod::Online
             || $order->payment_origin !== 'paymongo'
@@ -79,6 +79,9 @@ class StartHostedCheckout
             }
             if ($flow->checkout_session_id !== null && in_array($flow->status, ['open', 'reconciliation_required'], true)) {
                 $observation = app(ObserveHostedCheckout::class)->execute($flow, $allowReplacement);
+                if ($observation->paymentVerified) {
+                    return null;
+                }
                 if ($observation->checkoutUrl !== null) {
                     return $observation->checkoutUrl;
                 }

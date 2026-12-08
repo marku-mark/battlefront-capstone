@@ -61,6 +61,64 @@ test('uncertain provider state never creates a replacement', function () {
     expect(PayMongoFlow::query()->count())->toBe(1);
 });
 
+test('hosted checkout uses confirmed payment before looking up its payment intent', function (string $entryPoint) {
+    $this->flow->update(['status' => 'reconciliation_required']);
+    Http::fake([
+        'https://api.paymongo.com/v1/checkout_sessions/cs_old' => Http::response(['data' => [
+            'id' => 'cs_old',
+            'attributes' => [
+                'livemode' => false, 'status' => 'active', 'payment_intent' => ['id' => 'pi_unavailable'],
+                'payments' => [[
+                    'id' => 'pay_confirmed',
+                    'attributes' => ['status' => 'paid', 'amount' => 10000, 'currency' => 'PHP', 'source' => ['type' => 'card']],
+                ]],
+            ],
+        ]]),
+        'https://api.paymongo.com/v1/payment_intents/pi_unavailable' => Http::response([], 503),
+    ]);
+
+    if ($entryPoint === 'worker') {
+        app()->call([new ReconcilePayMongoOrder($this->flow->id), 'handle']);
+    } elseif ($entryPoint === 'mobile') {
+        $this->withToken($this->customer->createToken('retry')->plainTextToken)
+            ->postJson(route('api.v1.orders.paymongo.retry', $this->order))
+            ->assertOk()->assertJsonPath('payment.status', 'payment_verified')
+            ->assertJsonMissingPath('payment.redirect_url');
+    } elseif ($entryPoint === 'web JSON') {
+        $this->actingAs($this->customer)->postJson(route('orders.paymongo.retry', $this->order))
+            ->assertOk()->assertJsonPath('payment.status', 'payment_verified')
+            ->assertJsonMissingPath('payment.checkout_url');
+    } else {
+        $this->actingAs($this->customer)->post(route('orders.paymongo.retry', $this->order))
+            ->assertRedirect(route('orders.show', $this->order))
+            ->assertInertiaFlash('toast', ['type' => 'success', 'message' => 'Payment confirmed.']);
+    }
+
+    expect($this->order->fresh()->payment_status->value)->toBe('verified');
+    expect($this->flow->fresh()->payment_id)->toBe('pay_confirmed');
+    $this->assertDatabaseCount('paymongo_flows', 1);
+    Http::assertSentCount(1);
+})->with(['worker', 'web', 'web JSON', 'mobile']);
+
+test('ambiguous paid evidence keeps hosted checkout in reconciliation', function (string $scenario) {
+    $paid = [
+        'id' => 'pay_first',
+        'attributes' => ['status' => 'paid', 'amount' => 10000, 'currency' => 'PHP'],
+    ];
+    $payments = $scenario === 'multiple'
+        ? [$paid, [...$paid, 'id' => 'pay_second']]
+        : [[...$paid, 'attributes' => [...$paid['attributes'], 'amount' => 9000]]];
+    Http::fake(['https://api.paymongo.com/v1/checkout_sessions/cs_old' => Http::response(['data' => [
+        'id' => 'cs_old', 'attributes' => ['livemode' => false, 'status' => 'active', 'payments' => $payments],
+    ]])]);
+
+    $this->actingAs($this->customer)->postJson(route('orders.paymongo.retry', $this->order))->assertAccepted();
+
+    expect($this->order->fresh()->payment_status->value)->toBe('pending');
+    expect($this->flow->fresh()->status)->toBe('reconciliation_required');
+    Http::assertSentCount(1);
+})->with(['multiple', 'amount mismatch']);
+
 test('ineligible orders cannot retry', function (string $state) {
     $this->order->forceFill(match ($state) {
         'paid' => ['payment_status' => 'verified'],

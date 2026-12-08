@@ -38,9 +38,13 @@ class OrderPaymentRetryController extends Controller
             }
 
             if ($payment['channel'] === 'hosted_checkout') {
+                $redirectUrl = $payment['redirect_url'];
+
                 return response()->json([
                     'data' => $presenter->detail($persistedOrder->fresh()),
-                    'payment' => ['status' => 'checkout_ready', 'redirect_url' => $payment['redirect_url']],
+                    'payment' => $redirectUrl === null
+                        ? ['status' => 'payment_verified']
+                        : ['status' => 'checkout_ready', 'redirect_url' => $redirectUrl],
                 ]);
             }
 

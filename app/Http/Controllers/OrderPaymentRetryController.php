@@ -42,14 +42,20 @@ class OrderPaymentRetryController extends Controller
             }
 
             if ($payment['channel'] === 'hosted_checkout') {
+                $checkoutUrl = $payment['redirect_url'];
                 if ($request->expectsJson()) {
                     return response()->json([
                         'data' => $presenter->detail($persistedOrder->fresh()),
-                        'payment' => ['status' => 'checkout_ready', 'checkout_url' => $payment['redirect_url']],
+                        'payment' => $checkoutUrl === null
+                            ? ['status' => 'payment_verified']
+                            : ['status' => 'checkout_ready', 'checkout_url' => $checkoutUrl],
                     ]);
                 }
 
-                Inertia::flash('toast', ['type' => 'success', 'message' => 'Your secure payment is ready. Continue in the payment tab.']);
+                Inertia::flash('toast', [
+                    'type' => 'success',
+                    'message' => $checkoutUrl === null ? 'Payment confirmed.' : 'Your secure payment is ready. Continue in the payment tab.',
+                ]);
 
                 return to_route('orders.show', $persistedOrder);
             }

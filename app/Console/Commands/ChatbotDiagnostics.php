@@ -192,14 +192,15 @@ class ChatbotDiagnostics extends Command
         }
 
         $stats = $queues->pull($queue);
+        $oldest = $stats->oldest ?? null;
         $rows = [
             ...$rows,
             ['Queue name', $queue],
-            ['Queued jobs on default queue', (int) ($stats?->total ?? 0)],
-            ['Reserved jobs', (int) ($stats?->reserved ?? 0)],
-            ['Ready jobs', (int) ($stats?->ready ?? 0)],
-            ['Delayed jobs', (int) ($stats?->delayed_count ?? 0)],
-            ['Oldest queued job timestamp', $stats?->oldest === null ? 'none' : (int) $stats->oldest],
+            ['Queued jobs on default queue', (int) ($stats->total ?? 0)],
+            ['Reserved jobs', (int) ($stats->reserved ?? 0)],
+            ['Ready jobs', (int) ($stats->ready ?? 0)],
+            ['Delayed jobs', (int) ($stats->delayed_count ?? 0)],
+            ['Oldest queued job timestamp', $oldest === null ? 'none' : (int) $oldest],
         ];
 
         foreach ($queues as $otherQueue) {
