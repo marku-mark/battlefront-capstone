@@ -521,12 +521,38 @@ test('checkout renders shared structured fields and errors, and pickup submits n
     }
 });
 
+test('checkout starts with delivery, online payment, and QR Ph and honors a valid customer choice', () => {
+    const scope = Vue.effectScope();
+    try {
+        const props = checkoutProps();
+        props.paymentMethods.push({
+            value: 'online',
+            available_for: ['pickup', 'delivery'],
+        });
+        props.paymongoHostedMethods = ['card', 'qrph'];
+        const page = scope.run(() => loadPage().setup(props, { expose() {} }));
+        assert.equal(page.fulfillmentMethod.value, 'delivery');
+        assert.equal(page.paymentMethod.value, 'online');
+        assert.equal(page.hostedPaymentMethod.value, 'qrph');
+        page.choosePayment('cod');
+        assert.equal(page.paymentMethod.value, 'cod');
+        page.chooseFulfillment('pickup');
+        assert.equal(page.paymentMethod.value, 'online');
+        page.hostedPaymentMethod.value = 'card';
+        page.chooseFulfillment('delivery');
+        assert.equal(page.hostedPaymentMethod.value, 'card');
+    } finally {
+        scope.stop();
+    }
+});
+
 test('COD selection resets wallet evidence and switches to an eligible method for pickup', () => {
     const scope = Vue.effectScope();
     try {
         const page = scope.run(() =>
             loadPage().setup(checkoutProps(), { expose() {} }),
         );
+        page.chooseFulfillment('pickup');
         assert.equal(
             page.availablePaymentMethods.value.some(
                 (method) => method.value === 'cod',

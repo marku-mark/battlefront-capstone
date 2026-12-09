@@ -206,9 +206,13 @@ async function openPanel() {
     }
 }
 
-async function closePanel() {
+function minimizePanel() {
     savedScrollTop = conversation.value?.scrollTop ?? 0;
     isOpen.value = false;
+}
+
+async function closePanel() {
+    minimizePanel();
     await nextTick();
     launcher.value?.$el?.focus();
 }
@@ -600,6 +604,7 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
                                         </template>
                                         <span v-for="action in entry.actions" :key="action.id">Link: <Link
                                             :href="actionUrl(action)"
+                                            :on-start="minimizePanel"
                                             class="text-primary-ink focus-visible:ring-ring underline focus-visible:ring-2"
                                         >{{ action.view_label ?? 'View Product' }}</Link></span>
                                     </div>
@@ -643,6 +648,7 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
                                             <span><strong>Link:</strong> <Link
                                                 v-if="product.link_available !== false"
                                                 :href="ProductCatalogController.show.url(product.id)"
+                                                :on-start="minimizePanel"
                                                 class="text-primary-ink focus-visible:ring-ring underline focus-visible:ring-2"
                                             >{{ product.labels?.view ?? 'View Product' }}</Link><template v-else>{{ product.labels?.view ?? 'Product page unavailable' }}</template></span>
                                             <p
@@ -690,6 +696,7 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
                                                 <Link
                                                     v-if="actionUrl(action)"
                                                     :href="actionUrl(action)"
+                                                    :on-start="action.kind === 'product' ? minimizePanel : undefined"
                                                     class="text-primary-ink focus-visible:ring-ring block underline focus-visible:ring-2"
                                                 >{{ action.label }}</Link>
                                         </template>

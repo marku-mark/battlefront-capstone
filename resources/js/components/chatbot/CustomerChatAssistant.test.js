@@ -23,6 +23,27 @@ const handlerSource = descriptor.scriptSetup.content.slice(
     handler.end,
 );
 
+test('product navigation minimizes chat without moving focus back to the launcher', () => {
+    const component = compileScript(descriptor, { id: 'chatbot-navigation', inlineTemplate: true });
+    assert.equal(component.content.match(/"on-start": minimizePanel/g)?.length, 2);
+    assert.match(component.content, /"on-start": action.kind === 'product' \? minimizePanel : undefined/);
+
+    const minimize = script.scriptSetupAst.find(
+        (node) => node.type === 'FunctionDeclaration' && node.id.name === 'minimizePanel',
+    );
+    const context = {
+        conversation: { value: { scrollTop: 135 } },
+        isOpen: { value: true },
+        savedScrollTop: 0,
+    };
+    runInNewContext(
+        descriptor.scriptSetup.content.slice(minimize.start, minimize.end) + '\nminimizePanel()',
+        context,
+    );
+    assert.equal(context.isOpen.value, false);
+    assert.equal(context.savedScrollTop, 135);
+});
+
 test('ordinary Inertia visits retain history while identity changes reset it', async () => {
     const identityWatch = script.scriptSetupAst.find(
         (node) =>

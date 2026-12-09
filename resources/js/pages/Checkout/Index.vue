@@ -43,8 +43,8 @@ const props = defineProps({
     pickupQuote: { type: Object, required: true },
 });
 
-const fulfillmentMethod = ref('pickup');
-const paymentMethod = ref('cash');
+const fulfillmentMethod = ref('delivery');
+const paymentMethod = ref('');
 const hostedPaymentMethod = ref(
     props.paymongoHostedMethods.includes('qrph')
         ? 'qrph'
@@ -119,6 +119,16 @@ const selectedPaymentAccount = computed(
     () => selectedPaymentMethod.value?.payment_account ?? null,
 );
 
+function ensureAvailablePayment(methods) {
+    if (!methods.some((method) => method.value === paymentMethod.value)) {
+        choosePayment(
+            methods.find((method) => method.value === 'online')?.value ??
+                methods[0]?.value ??
+                '',
+        );
+    }
+}
+
 function chooseFulfillment(value) {
     fulfillmentMethod.value = value;
 
@@ -133,13 +143,7 @@ function chooseFulfillment(value) {
         };
     }
 
-    if (
-        !availablePaymentMethods.value.some(
-            (method) => method.value === paymentMethod.value,
-        )
-    ) {
-        paymentMethod.value = availablePaymentMethods.value[0]?.value ?? '';
-    }
+    ensureAvailablePayment(availablePaymentMethods.value);
 }
 
 function choosePayment(value) {
@@ -207,11 +211,8 @@ async function refreshQuote() {
     }
 }
 watch([deliveryDestination, fulfillmentMethod], refreshQuote);
-watch(availablePaymentMethods, (methods) => {
-    if (!methods.some((method) => method.value === paymentMethod.value)) {
-        choosePayment(methods[0]?.value ?? '');
-    }
-});
+if (typeof window !== 'undefined') void refreshQuote();
+watch(availablePaymentMethods, ensureAvailablePayment, { immediate: true });
 
 defineOptions({
     layout: {
