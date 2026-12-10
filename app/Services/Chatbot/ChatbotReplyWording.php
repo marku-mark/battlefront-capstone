@@ -7,13 +7,13 @@ use Illuminate\Support\Str;
 
 class ChatbotReplyWording
 {
-    private const GREETING = '(?:hi|hello|hey|good morning|good afternoon|good evening|kumusta|kamusta|maayong buntag|maayong adlaw|maayong hapon|maayong gabii|maayong aga|maayong gab-i)(?:\s+(?:brother|bro|boss|po|sir|ma\x27am))?';
+    private const GREETING = '(?<greeting>(?:hi|hello|hey)(?:\s+there)?|good (?:day|morning|afternoon|evening)|(?:kumusta|kamusta)(?:\s+(?:ka|kayo|kamo))?|magandang (?:araw|umaga|hapon|gabi)|maayong (?:buntag|adlaw|hapon|gabii|aga|gab[- ]i))(?:\s+(?:brother|bro|boss|po|sir|ma\x27am))?';
 
     private const USE_CASE = 'school|classes|office work|work|gaming|video editing|streaming|programming|coding|pag-aaral|eskwela|trabaho';
 
     public function social(string $question, string $language): ?string
     {
-        $question = trim($question, " \t\r\n.!?");
+        $question = Str::squish(trim($question, " \t\r\n.!?"));
         if (preg_match('/^(?:thanks(?: a lot)?|thank you(?: so much)?|salamat(?: gid| po| kaayo)?|daghang salamat|maraming salamat)$/iu', $question)) {
             return match ($language) {
                 'tl' => 'Walang anuman!',
@@ -22,15 +22,100 @@ class ChatbotReplyWording
                 default => "You're welcome.",
             };
         }
-        if (! preg_match('/^'.self::GREETING.'$/iu', $question)) {
+        $greeting = $this->greetingPhrase($question);
+        if ($greeting === null) {
             return null;
         }
 
+        $period = match ($greeting) {
+            'good day', 'magandang araw', 'maayong adlaw' => 'day',
+            'good morning', 'magandang umaga', 'maayong buntag', 'maayong aga' => 'morning',
+            'good afternoon', 'magandang hapon', 'maayong hapon' => 'afternoon',
+            'good evening', 'magandang gabi', 'maayong gabii', 'maayong gab-i', 'maayong gab i' => 'evening',
+            default => $this->localGreetingPeriod(),
+        };
+
+        [$openings, $prompt] = match ($language) {
+            'tl' => [
+                ['day' => 'Magandang araw po', 'morning' => 'Magandang umaga po', 'afternoon' => 'Magandang hapon po', 'evening' => 'Magandang gabi po'],
+                'Paano ko po kayo matutulungan sa Battlefront?',
+            ],
+            'ceb' => [
+                ['day' => 'Maayong adlaw', 'morning' => 'Maayong buntag', 'afternoon' => 'Maayong hapon', 'evening' => 'Maayong gabii'],
+                'Unsa akong ikatabang nimo dinhi sa Battlefront?',
+            ],
+            'hil' => [
+                ['day' => 'Maayong adlaw', 'morning' => 'Maayong aga', 'afternoon' => 'Maayong hapon', 'evening' => 'Maayong gab-i'],
+                'Ano ang mabulig ko sa imo diri sa Battlefront?',
+            ],
+            default => [
+                ['day' => 'Good day', 'morning' => 'Good morning', 'afternoon' => 'Good afternoon', 'evening' => 'Good evening'],
+                'How can I help you with Battlefront today?',
+            ],
+        };
+
+        return $openings[$period].'! '.$prompt;
+    }
+
+    public function greetingLanguage(string $question, ?string $previous): ?string
+    {
+        $greeting = $this->greetingPhrase($question);
+
+        return match ($greeting) {
+            'magandang araw', 'magandang umaga', 'magandang hapon', 'magandang gabi' => 'tl',
+            'maayong buntag', 'maayong gabii' => 'ceb',
+            'maayong aga', 'maayong gab-i', 'maayong gab i' => 'hil',
+            'maayong adlaw', 'maayong hapon' => $previous ?? 'hil',
+            null => null,
+            default => $previous ?? (preg_match('/^(?:kumusta|kamusta)\b/u', $greeting) === 1 ? 'tl' : 'en'),
+        };
+    }
+
+    public function supportOverviewLanguage(string $question): ?string
+    {
+        $question = Str::squish(trim($this->withoutGreeting($question), " \t\r\n.!?"));
+        $requests = [
+            'en' => 'help(?: me)?|what can you (?:do|help(?: me)? with)|how can you help(?: me)?|what can i ask(?: you)?',
+            'tl' => 'paano mo (?:po )?ako matutulungan|ano ang (?:puwede|pwede) kong itanong(?: sa iyo)?',
+            'ceb' => 'unsa (?:may |ang )?imong ikatabang(?: nako)?|unsa (?:ang )?pwede nako ipangutana',
+            'hil' => 'ano ang mabulig mo sa akon|ano ang pwede ko ipamangkot',
+        ];
+        foreach ($requests as $language => $patterns) {
+            if (preg_match('/\A(?:'.$patterns.')\z/iu', $question) === 1) {
+                return $language;
+            }
+        }
+
+        return null;
+    }
+
+    public function supportOverview(string $language): string
+    {
         return match ($language) {
-            'tl' => 'Hello po! Paano ko kayo matutulungan?',
-            'ceb' => 'Maayong adlaw! Unsa akong ikatabang nimo?',
-            'hil' => 'Maayong adlaw! Ano ang mabulig ko sa imo?',
-            default => 'Hi! How can I help you with Battlefront today?',
+            'tl' => 'Makakatulong ako sa paghahanap ng produkto, pag-check ng presyo at stock, at mga tanong tungkol sa PC Builder, mga branch, order, pagbabayad, pickup, at delivery.',
+            'ceb' => 'Makatabang ko sa pagpangita og produkto, pag-check sa presyo ug stock, ug sa mga pangutana bahin sa PC Builder, mga branch, order, pagbayad, pickup, ug delivery.',
+            'hil' => 'Makabulig ako sa pagpangita sang produkto, pag-check sang presyo kag stock, kag sa mga pamangkot parte sa PC Builder, mga branch, order, pagbayad, pickup, kag delivery.',
+            default => 'I can help you find products, check prices and stock, and answer questions about PC Builder, branches, orders, payments, pickup, and delivery.',
+        };
+    }
+
+    private function greetingPhrase(string $question): ?string
+    {
+        $question = Str::squish(trim($question, " \t\r\n.!?"));
+
+        return preg_match('/^'.self::GREETING.'$/iu', $question, $matches) === 1
+            ? Str::lower($matches['greeting']) : null;
+    }
+
+    private function localGreetingPeriod(): string
+    {
+        $hour = now(config('battlefront.timezone'))->hour;
+
+        return match (true) {
+            $hour < 5 => 'day',
+            $hour < 12 => 'morning',
+            $hour < 18 => 'afternoon',
+            default => 'evening',
         };
     }
 

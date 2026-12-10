@@ -177,22 +177,36 @@ class ChatbotConversation
             return ['message' => $result['message'], 'source' => $result['source'], 'context_token' => null, 'language' => $language];
         }
 
+        $isNewConversation = $state === [];
         $explicitLanguage = $this->language->explicit($message);
         if ($explicitLanguage !== null) {
             $state['language_preference'] = $explicitLanguage;
         }
         $currentLanguage = $this->language->detect($message);
         $wording = app(ChatbotReplyWording::class);
-        $socialLanguage = $state['language_preference'] ?? $currentLanguage ?? $state['language'] ?? match (true) {
-            preg_match('/\b(?:salamat po|maraming salamat)\b/iu', $message) === 1 => 'tl',
-            preg_match('/\b(?:salamat gid|maayong aga)\b/iu', $message) === 1 => 'hil',
-            preg_match('/\b(?:daghang salamat|salamat kaayo)\b/iu', $message) === 1 => 'ceb',
-            default => 'en',
-        };
-        if (($social = $wording->social($this->language->withoutLanguageRequest($message), $socialLanguage)) !== null) {
+        $socialMessage = $this->language->withoutLanguageRequest($message);
+        $greetingLanguage = $wording->greetingLanguage($socialMessage, $currentLanguage ?? $state['language'] ?? null);
+        $overviewLanguage = $wording->supportOverviewLanguage($socialMessage);
+        $socialLanguage = $state['language_preference']
+            ?? $overviewLanguage ?? $greetingLanguage
+            ?? $currentLanguage ?? $state['language'] ?? match (true) {
+                preg_match('/\b(?:salamat po|maraming salamat)\b/iu', $message) === 1 => 'tl',
+                preg_match('/\b(?:salamat gid|maayong aga)\b/iu', $message) === 1 => 'hil',
+                preg_match('/\b(?:daghang salamat|salamat kaayo)\b/iu', $message) === 1 => 'ceb',
+                default => 'en',
+            };
+        $social = $overviewLanguage !== null ? $wording->supportOverview($socialLanguage) : $wording->social($socialMessage, $socialLanguage);
+        if ($social !== null) {
             $state['language'] = $socialLanguage;
             $reply = $this->fallback($social, $state, $subject);
-            $reply['presentation'] = ['intro' => $social, 'actions' => [], 'choices' => [], 'facts' => [], 'clarification' => false];
+            $actions = [];
+            if ($overviewLanguage !== null || ($isNewConversation && $greetingLanguage !== null)) {
+                $presentation = app(ChatbotPresentation::class);
+                foreach (['catalog', 'builder', 'branches'] as $destination) {
+                    $actions[] = ['kind' => $destination, 'label' => $presentation->label($destination, $socialLanguage)];
+                }
+            }
+            $reply['presentation'] = ['intro' => $social, 'actions' => $actions, 'choices' => [], 'facts' => [], 'clarification' => false];
 
             return $reply;
         }

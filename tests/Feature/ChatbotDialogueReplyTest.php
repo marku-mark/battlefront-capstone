@@ -8,7 +8,111 @@ use App\Models\Branch;
 use App\Models\Category;
 use App\Models\Product;
 use App\Services\Chatbot\ChatbotPresentation;
+use Illuminate\Support\Facades\Http;
 use Laravel\Ai\Exceptions\AiException;
+
+test('general greetings follow Battlefront local time on web and mobile', function (string $language, string $message, array $openings) {
+    config(['battlefront.timezone' => 'Asia/Manila', 'ai_integration.enabled' => true]);
+    Http::preventStrayRequests();
+
+    foreach ($openings as $instant => $opening) {
+        $this->travelTo($instant.' UTC');
+
+        $web = $this->postJson('/chatbot', ['message' => $message])->assertOk()->assertJsonPath('language', $language);
+        $mobile = $this->postJson('/api/v1/chatbot', ['message' => $message])->assertOk()->assertJsonPath('data.language', $language);
+
+        expect($web->json('message'))->toStartWith($opening)->toBe($mobile->json('data.message'));
+    }
+
+    Http::assertNothingSent();
+})->with([
+    'English' => ['en', 'Hey there!', ['2026-12-10 01:00:00' => 'Good morning!', '2026-12-10 04:00:00' => 'Good afternoon!', '2026-12-10 10:00:00' => 'Good evening!']],
+    'Tagalog' => ['tl', 'Kumusta po!', ['2026-12-10 01:00:00' => 'Magandang umaga po!', '2026-12-10 04:00:00' => 'Magandang hapon po!', '2026-12-10 10:00:00' => 'Magandang gabi po!']],
+    'Cebuano' => ['ceb', 'Hello! Reply in Cebuano.', ['2026-12-10 01:00:00' => 'Maayong buntag!', '2026-12-10 04:00:00' => 'Maayong hapon!', '2026-12-10 10:00:00' => 'Maayong gabii!']],
+    'Hiligaynon' => ['hil', 'Hello! Reply in Hiligaynon.', ['2026-12-10 01:00:00' => 'Maayong aga!', '2026-12-10 04:00:00' => 'Maayong hapon!', '2026-12-10 10:00:00' => 'Maayong gab-i!']],
+]);
+
+test('a distinct greeting picks its language and keeps the time of day the customer used', function (string $message, string $language, string $opening) {
+    $this->travelTo('2026-12-10 10:00:00 UTC');
+
+    $response = $this->postJson('/api/v1/chatbot', ['message' => $message])
+        ->assertOk()
+        ->assertJsonPath('data.language', $language);
+
+    expect($response->json('data.message'))->toStartWith($opening);
+})->with([
+    ['Good morning!', 'en', 'Good morning!'],
+    ['Magandang umaga po!', 'tl', 'Magandang umaga po!'],
+    ['Maayong   buntag!', 'ceb', 'Maayong buntag!'],
+    ['Maayong aga!', 'hil', 'Maayong aga!'],
+]);
+
+test('greetings respect the current conversation language and explicit changes', function () {
+    $this->travelTo('2026-12-10 04:00:00 UTC');
+
+    $first = $this->postJson('/api/v1/chatbot', ['message' => 'Maayong buntag!'])
+        ->assertOk()
+        ->assertJsonPath('data.language', 'ceb');
+    $shared = $this->postJson('/api/v1/chatbot', ['message' => 'Maayong hapon!', 'context_token' => $first->json('data.context_token')])
+        ->assertOk()
+        ->assertJsonPath('data.language', 'ceb');
+    $preferred = $this->postJson('/api/v1/chatbot', ['message' => 'Hello! Reply in Hiligaynon.', 'context_token' => $shared->json('data.context_token')])
+        ->assertOk()
+        ->assertJsonPath('data.language', 'hil');
+    $greeting = $this->postJson('/api/v1/chatbot', ['message' => 'Maayong gabii!', 'context_token' => $preferred->json('data.context_token')])
+        ->assertOk()
+        ->assertJsonPath('data.language', 'hil');
+
+    expect($greeting->json('data.message'))->toStartWith('Maayong gab-i!');
+});
+
+test('the first greeting offers localized destinations while an ongoing greeting stays focused', function () {
+    $first = $this->postJson('/api/v1/chatbot', ['message' => 'Maayong aga!'])->assertOk();
+    $first->assertJsonPath('data.presentation.actions', [
+        ['kind' => 'catalog', 'label' => 'Tan-awa ang mga produkto'],
+        ['kind' => 'builder', 'label' => 'Abrihi ang PC Builder'],
+        ['kind' => 'branches', 'label' => 'Tan-awa ang mga branch'],
+    ]);
+
+    foreach (['Hello!', 'Salamat gid!'] as $message) {
+        $this->postJson('/api/v1/chatbot', ['message' => $message, 'context_token' => $first->json('data.context_token')])
+            ->assertOk()
+            ->assertJsonPath('data.presentation.actions', []);
+    }
+});
+
+test('capability questions get a local overview and the same shortcuts on web and mobile', function (string $message, string $language, string $opening, string $builderLabel) {
+    config(['ai_integration.enabled' => true]);
+    Http::preventStrayRequests();
+
+    $web = $this->postJson('/chatbot', ['message' => $message])->assertOk()
+        ->assertJsonPath('language', $language)
+        ->assertJsonPath('source', 'fallback')
+        ->assertJsonPath('presentation.actions.1.label', $builderLabel);
+    $mobile = $this->postJson('/api/v1/chatbot', ['message' => $message])->assertOk()
+        ->assertJsonPath('data.language', $language)
+        ->assertJsonPath('data.message', $web->json('message'))
+        ->assertJsonPath('data.presentation.actions', $web->json('presentation.actions'));
+
+    expect($mobile->json('data.presentation.intro'))->toStartWith($opening);
+    expect(array_column($mobile->json('data.presentation.actions'), 'kind'))->toBe(['catalog', 'builder', 'branches']);
+    Http::assertNothingSent();
+})->with([
+    'English' => ['Hi, what can you do?', 'en', 'I can help you find products', 'Open PC Builder'],
+    'Tagalog' => ['Ano ang puwede kong itanong?', 'tl', 'Makakatulong ako sa paghahanap ng produkto', 'Buksan ang PC Builder'],
+    'Cebuano' => ['Unsa ang pwede nako ipangutana?', 'ceb', 'Makatabang ko sa pagpangita og produkto', 'Ablihi ang PC Builder'],
+    'Hiligaynon' => ['Ano ang pwede ko ipamangkot?', 'hil', 'Makabulig ako sa pagpangita sang produkto', 'Abrihi ang PC Builder'],
+]);
+
+test('a private order question with a greeting still uses the order support flow', function () {
+    config(['ai_integration.enabled' => false]);
+
+    $response = $this->postJson('/api/v1/chatbot', ['message' => 'Hi, can you help me check my order?'])
+        ->assertOk()
+        ->assertJsonPath('data.retain_in_browser', false);
+
+    expect(array_column($response->json('data.presentation.actions'), 'kind'))->not->toContain('catalog', 'builder', 'branches');
+});
 
 test('web and mobile replies use the same finalized presentation text', function (string $question) {
     config(['ai_integration.enabled' => false, 'scout.driver' => 'null']);
