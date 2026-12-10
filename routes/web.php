@@ -371,6 +371,10 @@ Route::middleware(['auth', 'can:access-administration'])
         Route::resource('orders', AdministrationOrderController::class)
             ->middleware('can:orders.view')
             ->only(['index', 'show']);
+        Route::get('orders/{order}/sales-transaction/print', [AdministrationOrderController::class, 'printSalesTransaction'])
+            ->whereNumber('order')
+            ->middleware('can:orders.view')
+            ->name('orders.sales-transaction.print');
         Route::post('orders/{order}/claim', [OrderHandlerController::class, 'claim'])
             ->middleware('can:orders.process')->name('orders.claim');
         Route::patch('orders/{order}/handler', [OrderHandlerController::class, 'assign'])

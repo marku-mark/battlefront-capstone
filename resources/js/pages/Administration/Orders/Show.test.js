@@ -136,7 +136,13 @@ function orderHarness(t, overrides = {}, permissions = {}) {
         if (modules[name]) continue;
         if (name.startsWith('@/actions/')) {
             const route = () => ({ url: '/orders/1', method: 'patch' });
-            modules[name] = { default: new Proxy(route, { get: () => route }) };
+            modules[name] = {
+                default: new Proxy(route, {
+                    get: (_, action) => action === 'printSalesTransaction'
+                        ? (order) => ({ url: `/administration/orders/${order}/sales-transaction/print`, method: 'get' })
+                        : route,
+                }),
+            };
         } else if (name.startsWith('@/routes/')) {
             const route = () => ({ url: '/orders/1', method: 'patch' });
             modules[name] = {
@@ -179,6 +185,18 @@ function orderHarness(t, overrides = {}, permissions = {}) {
         tree: () => tree,
     };
 }
+
+test('eligible orders link to a printable sales transaction in a new tab', async (t) => {
+    const eligible = orderHarness(t, { can_print_sales_transaction: true });
+    const ineligible = orderHarness(t, { can_print_sales_transaction: false });
+
+    const html = (await eligible.html()).replaceAll('<!---->', '');
+    assert.match(
+        html,
+        /<a href="\/administration\/orders\/1\/sales-transaction\/print" target="_blank" rel="noopener">\s*Print Sales Transaction/,
+    );
+    assert.doesNotMatch(await ineligible.html(), /Print Sales Transaction/);
+});
 
 function findButton(node, label, matches = () => true) {
     if (Array.isArray(node)) {

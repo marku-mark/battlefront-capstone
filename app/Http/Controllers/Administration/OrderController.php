@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Administration;
 
+use App\Actions\Order\PrepareSalesTransactionPrint;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Administration\OrderIndexRequest;
 use App\Http\Requests\Administration\ShipmentIndexRequest;
@@ -9,6 +10,7 @@ use App\Models\Order;
 use App\Repositories\Order\AdministratorOrderRepository;
 use App\Services\AdministratorOrderPresenter;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response as DocumentResponse;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -47,5 +49,12 @@ class OrderController extends Controller
         $order = $this->orderRepository->loadDetails($order);
 
         return Inertia::render('Administration/Orders/Show', $this->presenter->detail($order, $request->user()));
+    }
+
+    public function printSalesTransaction(Order $order, PrepareSalesTransactionPrint $prepare): DocumentResponse
+    {
+        return response()->view('orders.sales-transaction', $prepare->execute($order), 200, [
+            'Cache-Control' => 'private, no-store',
+        ]);
     }
 }

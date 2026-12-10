@@ -147,6 +147,13 @@ class Order extends Model
         return $this->hasOne(Sale::class);
     }
 
+    public function canPrintSalesTransaction(bool $hasRecordedSale): bool
+    {
+        return $this->status === OrderStatus::Completed
+            && $this->payment_status === PaymentStatus::Verified
+            && $hasRecordedSale;
+    }
+
     /** @return HasOne<Shipment, $this> */
     public function shipment(): HasOne
     {

@@ -9,6 +9,7 @@ import {
     ExternalLink,
     MapPin,
     PackageCheck,
+    Printer,
     ReceiptText,
     ShieldCheck,
     Truck,
@@ -722,12 +723,29 @@ defineOptions({
                         </p>
                     </div>
                 </div>
-                <Button variant="outline" size="sm" as-child>
-                    <Link :href="OrderController.index()">
-                        <ArrowLeft />
-                        Back to orders
-                    </Link>
-                </Button>
+                <div class="flex flex-wrap gap-2">
+                    <Button
+                        v-if="order.can_print_sales_transaction"
+                        variant="outline"
+                        size="sm"
+                        as-child
+                    >
+                        <a
+                            :href="OrderController.printSalesTransaction(order.id).url"
+                            target="_blank"
+                            rel="noopener"
+                        >
+                            <Printer aria-hidden="true" />
+                            Print Sales Transaction
+                        </a>
+                    </Button>
+                    <Button variant="outline" size="sm" as-child>
+                        <Link :href="OrderController.index()">
+                            <ArrowLeft />
+                            Back to orders
+                        </Link>
+                    </Button>
+                </div>
             </div>
         </section>
 

@@ -176,7 +176,8 @@ class AdministratorOrderPresenter
         $canProcess = $this->processing->canProcess($order, $actor);
         $nextShipmentStatus = $canProcess ? $this->processing->nextShipmentStatus($order) : null;
         $canViewProfitability = $actor->can('reports.profit');
-        $profitability = $this->profitability->calculate($order, $this->orderRepository->profitabilityInputs($order));
+        $profitabilityInputs = $this->orderRepository->profitabilityInputs($order);
+        $profitability = $this->profitability->calculate($order, $profitabilityInputs);
 
         return [
             'handler_options' => $this->orderRepository->handlerOptions($order),
@@ -184,6 +185,7 @@ class AdministratorOrderPresenter
                 'cancellation' => $this->cancellations->detail($order, $actor),
                 'id' => $order->id,
                 'reference' => $order->reference,
+                'can_print_sales_transaction' => $order->canPrintSalesTransaction($profitabilityInputs['has_sale']),
                 'handler_required' => $order->handler_required,
                 'can_process' => $canProcess,
                 'assigned_handler_id' => $order->assigned_handler_id,
