@@ -37,6 +37,51 @@ beforeEach(function () {
     $this->withToken($this->customer->createToken('Phone')->plainTextToken);
 });
 
+test('mobile buy now quotes and orders only the requested quantity without changing the cart', function () {
+    config(['services.paymongo.enabled' => false]);
+    $this->seed(BranchSeeder::class);
+
+    $key = $this->postJson('/api/v1/checkout/buy-now', ['product_id' => $this->product->id, 'quantity' => 1])
+        ->assertCreated()->json('data.direct_purchase_key');
+    $this->getJson("/api/v1/checkout?direct_purchase_key={$key}")
+        ->assertOk()
+        ->assertJsonPath('data.cart.items.0.id', null)
+        ->assertJsonPath('data.cart.items.0.product.id', $this->product->id)
+        ->assertJsonPath('data.cart.total_quantity', 1)
+        ->assertJsonPath('data.cart.total', '9.33');
+    $this->getJson("/api/v1/checkout/delivery-quote?direct_purchase_key={$key}&delivery_city_code=1804502000")
+        ->assertOk()
+        ->assertJsonPath('data.quote.product_subtotal', '9.33');
+
+    $payload = mobileCheckoutData([], ['direct_purchase_key' => $key]);
+    unset($payload['cart_item_ids']);
+    $this->postJson('/api/v1/orders', $payload)->assertCreated();
+    $this->postJson('/api/v1/orders', [...$payload, 'checkout_submission_key' => (string) Str::uuid()])
+        ->assertUnprocessable()->assertJsonValidationErrors('cart');
+    $this->assertDatabaseCount('orders', 1);
+    $this->assertDatabaseHas('order_items', ['product_id' => $this->product->id, 'quantity' => 1]);
+    expect($this->stock->refresh()->quantity)->toBe(4)
+        ->and($this->cartItem->refresh()->quantity)->toBe(2);
+});
+
+test('mobile buy now rejects unavailable quantities, other customers and expired selections', function () {
+    $this->postJson('/api/v1/checkout/buy-now', ['product_id' => $this->product->id, 'quantity' => 6])
+        ->assertUnprocessable()->assertJsonValidationErrors('quantity');
+    $token = $this->customer->createToken('Buy now checkout')->plainTextToken;
+    $key = $this->withToken($token)
+        ->postJson('/api/v1/checkout/buy-now', ['product_id' => $this->product->id, 'quantity' => 1])
+        ->assertCreated()->json('data.direct_purchase_key');
+    $url = "/api/v1/checkout?direct_purchase_key={$key}";
+
+    app('auth')->forgetGuards();
+    $this->withToken(User::factory()->customer()->create()->createToken('Other phone')->plainTextToken)
+        ->getJson($url)->assertUnprocessable()->assertJsonValidationErrors('cart');
+    app('auth')->forgetGuards();
+    $this->travel(16)->minutes();
+    $this->withToken($token)->getJson($url)->assertUnprocessable()->assertJsonValidationErrors('cart');
+    $this->assertDatabaseCount('orders', 0);
+});
+
 test('mobile checkout returns shared preparation and hosted payment options', function () {
     $this->seed(BranchSeeder::class);
     $prepared = app(PrepareCheckout::class)->execute($this->customer, [$this->cartItem->id]);

@@ -4,7 +4,9 @@ namespace App\Services\Order;
 
 use App\Actions\Cart\CartOperationException;
 use App\Models\Product;
+use App\Models\User;
 use App\Services\Cart\CartService;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -14,7 +16,23 @@ class DirectPurchase
     /** @return Selection|null */
     public function selection(): ?array
     {
-        if (! request()->hasSession() || ! request()->filled('direct_purchase_key')) {
+        if (! request()->filled('direct_purchase_key')) {
+            return null;
+        }
+        if (request()->routeIs('api.v1.*')) {
+            $customer = request()->user();
+            $key = request()->input('direct_purchase_key');
+            $selection = $customer instanceof User && is_string($key) && Str::isUuid($key)
+                ? Cache::get($this->mobileCacheKey($customer, $key))
+                : null;
+
+            if ($selection === null || $selection['expires_at'] <= now()->timestamp) {
+                throw ValidationException::withMessages(['cart' => 'This Buy Now selection expired. Please select the product again.']);
+            }
+
+            return $selection;
+        }
+        if (! request()->hasSession()) {
             return null;
         }
         $selection = request()->session()->get('direct_purchase');
@@ -40,14 +58,34 @@ class DirectPurchase
 
     public function start(int $productId, int $quantity): string
     {
-        $product = $this->product($productId, $quantity);
-        $key = (string) Str::uuid();
+        $selection = $this->newSelection($productId, $quantity, request()->user()?->id);
         request()->session()->forget(['pending_cart_intent', 'pending_wishlist_intent']);
-        request()->session()->put('direct_purchase', ['key' => $key, 'product_id' => $productId, 'quantity' => $quantity,
-            'initial_price' => $product->discount_price ?? $product->price,
-            'customer_id' => request()->user()?->id, 'expires_at' => now()->addMinutes(15)->timestamp]);
+        request()->session()->put('direct_purchase', $selection);
 
-        return $key;
+        return $selection['key'];
+    }
+
+    public function startMobile(User $customer, int $productId, int $quantity): string
+    {
+        $selection = $this->newSelection($productId, $quantity, $customer->id);
+        abort_unless(Cache::put($this->mobileCacheKey($customer, $selection['key']), $selection, now()->addMinutes(15)), 503);
+
+        return $selection['key'];
+    }
+
+    private function mobileCacheKey(User $customer, string $key): string
+    {
+        return "direct-purchase:mobile:{$customer->id}:{$key}";
+    }
+
+    /** @return Selection */
+    private function newSelection(int $productId, int $quantity, ?int $customerId): array
+    {
+        $product = $this->product($productId, $quantity);
+
+        return ['key' => (string) Str::uuid(), 'product_id' => $productId, 'quantity' => $quantity,
+            'initial_price' => $product->discount_price ?? $product->price,
+            'customer_id' => $customerId, 'expires_at' => now()->addMinutes(15)->timestamp];
     }
 
     public function product(int $productId, int $quantity): Product

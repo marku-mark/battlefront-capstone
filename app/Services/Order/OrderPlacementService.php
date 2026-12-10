@@ -33,7 +33,7 @@ use InvalidArgumentException;
 
 /**
  * @phpstan-type CheckoutData array{
- *     direct_purchase?: array{product_id: int, quantity: int}|null,
+ *     direct_purchase?: array{product_id: int, quantity: int, key?: string}|null,
  *     cart_item_ids: list<int>,
  *     recipient_name: string, contact_number: string, fulfillment_method: FulfillmentMethod,
  *     delivery_address: string|null, payment_method: PaymentMethod, payment_proof_path: string|null,
@@ -54,7 +54,7 @@ class OrderPlacementService
      * Create an order and consume its cart and stock atomically.
      *
      * @param  array{
-     *     direct_purchase?: array{product_id: int, quantity: int}|null,
+     *     direct_purchase?: array{product_id: int, quantity: int, key?: string}|null,
      *     cart_item_ids: list<int>,
      *     recipient_name: string,
      *     contact_number: string,
@@ -96,6 +96,12 @@ class OrderPlacementService
 
             if ($lockedCustomer->role !== UserRole::Customer) {
                 throw new AuthorizationException('Orders may only be placed by customers.');
+            }
+
+            if (isset($checkout['direct_purchase']['key'], $checkout['checkout_submission_key'])
+                && $checkout['direct_purchase']['key'] === $checkout['checkout_submission_key']
+                && $lockedCustomer->orders()->where('checkout_submission_key', $checkout['checkout_submission_key'])->exists()) {
+                throw ValidationException::withMessages(['cart' => 'An order was already placed for this Buy Now selection. Check My orders.']);
             }
 
             $cartItemIds = $checkout['cart_item_ids'];

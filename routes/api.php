@@ -143,6 +143,7 @@ Route::prefix('v1')
 
             // checkout preview
             Route::get('checkout', [CheckoutController::class, 'show'])->name('checkout.show');
+            Route::post('checkout/buy-now', [CheckoutController::class, 'startDirectPurchase'])->name('checkout.buy-now');
             Route::get('delivery-locations', [DeliveryLocationController::class, 'index'])->name('delivery-locations.index');
             Route::get('checkout/delivery-quote', [DeliveryQuoteController::class, 'show'])->name('checkout.delivery-quote.show');
 

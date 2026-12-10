@@ -35,7 +35,11 @@ class OrderController extends Controller
     ): JsonResponse {
         /** @var User $customer */
         $customer = $request->user();
-        $order = $placeCustomerOrder->execute($customer, $request->checkoutData(), $request->file('payment_proof'));
+        $checkout = $request->checkoutData();
+        if ($checkout['direct_purchase'] !== null) {
+            $checkout['checkout_submission_key'] = $checkout['direct_purchase']['key'];
+        }
+        $order = $placeCustomerOrder->execute($customer, $checkout, $request->file('payment_proof'));
 
         if ($order->payment_method === PaymentMethod::Online) {
             try {

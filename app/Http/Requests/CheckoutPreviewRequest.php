@@ -24,7 +24,7 @@ class CheckoutPreviewRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'direct_purchase_key' => ['sometimes', 'required', 'uuid'],
+            'direct_purchase_key' => ['sometimes', 'required', 'uuid', 'prohibits:cart_item_ids'],
             'cart_item_ids' => ['bail', $this->filled('direct_purchase_key') ? 'sometimes' : 'required', 'array', 'list', 'min:1'],
             'cart_item_ids.*' => ['bail', 'required', 'integer', 'min:1', 'distinct'],
         ];

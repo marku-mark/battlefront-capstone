@@ -16,6 +16,7 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Enum;
 use Illuminate\Validation\Validator;
 
+/** @phpstan-import-type Selection from DirectPurchase */
 class ValidateCheckoutRequest extends CheckoutPreviewRequest
 {
     use ValidatesDeliveryGeography;
@@ -30,7 +31,7 @@ class ValidateCheckoutRequest extends CheckoutPreviewRequest
     /**
      * Return the validated checkout fields shared by web and API placement.
      *
-     * @return array{cart_item_ids: list<int>, recipient_name: string, contact_number: string, fulfillment_method: string, delivery_address: string|null, delivery_address_components: array<string, mixed>|null, delivery_destination: string|null, payment_method: string, payment_channel: string|null, payment_bank: string|null, hosted_payment_method: string|null, checkout_submission_key: string|null}
+     * @return array{cart_item_ids: list<int>, direct_purchase: Selection|null, recipient_name: string, contact_number: string, fulfillment_method: string, delivery_address: string|null, delivery_address_components: array<string, mixed>|null, delivery_destination: string|null, payment_method: string, payment_channel: string|null, payment_bank: string|null, hosted_payment_method: string|null, checkout_submission_key: string|null}
      */
     public function checkoutData(): array
     {
