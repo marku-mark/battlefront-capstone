@@ -80,6 +80,9 @@ class ChatbotConversation
         if ($choiceState !== null && isset($currentState['language_preference'])) {
             $state['language_preference'] = $currentState['language_preference'];
         }
+        if ($choiceState !== null && isset($currentState['greeting_variant'])) {
+            $state['greeting_variant'] = $currentState['greeting_variant'];
+        }
         $response = $this->respondToMessage($message, $customer, $state, $subject, $choiceState === null);
         $responseState = $this->tokens->decode($response['context_token'], $subject);
         if ($this->memory->enabled($subject)
@@ -168,7 +171,7 @@ class ChatbotConversation
     /** @param array<string, mixed> $state
      * @return array{message: string, source: string, context_token: string|null, language?: string, presentation?: array<string, mixed>|null}
      */
-    private function respondToMessage(string $message, ?User $customer, array $state, string $subject, bool $allowDialogueHint): array
+    private function respondToMessage(string $message, ?User $customer, array $state, string $subject, bool $isFreeText): array
     {
         if ($this->chatbot->containsSensitiveInput($message)) {
             $language = $state['language_preference'] ?? $this->language->select($message, $state['language'] ?? null);
@@ -195,10 +198,30 @@ class ChatbotConversation
                 preg_match('/\b(?:daghang salamat|salamat kaayo)\b/iu', $message) === 1 => 'ceb',
                 default => 'en',
             };
-        $social = $overviewLanguage !== null ? $wording->supportOverview($socialLanguage) : $wording->social($socialMessage, $socialLanguage);
+        $greetingVariant = $isNewConversation ? 0 : ($state['greeting_variant'] ?? 1);
+        $greeting = $wording->greeting($socialMessage, $socialLanguage, $greetingVariant);
+        $social = match (true) {
+            $overviewLanguage !== null => $wording->supportOverview($socialLanguage),
+            $greeting !== null => $greeting['opening'].' '.$greeting['invitation'],
+            default => $wording->thanks($socialMessage, $socialLanguage),
+        };
         if ($social !== null) {
             $state['language'] = $socialLanguage;
+            if ($greetingLanguage !== null) {
+                $state['greeting_variant'] = $greetingVariant % ChatbotReplyWording::FOLLOW_UP_GREETING_COUNT + 1;
+            }
             $reply = $this->fallback($social, $state, $subject);
+            if ($greeting !== null && $isFreeText && ($state['active'] ?? null) !== 'order'
+                && empty($state['references']['order']) && ! app(ClassifyChatbotInquiry::class)->isPrivateSupport($message)) {
+                $invitation = app(ChatbotAiAdapter::class)->greetingInvitation(
+                    $socialLanguage, $greeting['type'], $greeting['period'], $isNewConversation,
+                );
+                if ($invitation !== null) {
+                    $social = $greeting['opening'].' '.$invitation;
+                    $reply['message'] = $social;
+                    $reply['source'] = 'gemini';
+                }
+            }
             $actions = [];
             if ($overviewLanguage !== null || ($isNewConversation && $greetingLanguage !== null)) {
                 $presentation = app(ChatbotPresentation::class);
@@ -223,7 +246,7 @@ class ChatbotConversation
         if (config('ai_integration.dialogue_repair')) {
             $originalQuery = $this->language->withoutLanguageRequest($message);
             $selectedLanguage = $state['language_preference'] ?? $currentLanguage ?? $state['language'] ?? 'en';
-            $eligible = $allowDialogueHint && ! app(ClassifyChatbotInquiry::class)->isPrivateSupport($originalQuery)
+            $eligible = $isFreeText && ! app(ClassifyChatbotInquiry::class)->isPrivateSupport($originalQuery)
                 && ! $this->categorizer->isOffScopeCommand($originalQuery);
             $topic = $eligible ? $this->publicResumeTopic($originalQuery) : null;
             $repeat = $eligible && $this->isPublicRepeat($originalQuery);

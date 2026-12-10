@@ -686,6 +686,7 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
                                                     },
                                                 )
                                             "
+                                            :on-start="minimizePanel"
                                             class="text-primary-ink focus-visible:ring-ring underline focus-visible:ring-2"
                                             >{{ section.browse_label || 'Browse matching products' }}</Link
                                         >
@@ -696,7 +697,7 @@ async function submitMessage(quickQuestion = null, freshContext = true, choiceCo
                                                 <Link
                                                     v-if="actionUrl(action)"
                                                     :href="actionUrl(action)"
-                                                    :on-start="action.kind === 'product' ? minimizePanel : undefined"
+                                                    :on-start="minimizePanel"
                                                     class="text-primary-ink focus-visible:ring-ring block underline focus-visible:ring-2"
                                                 >{{ action.label }}</Link>
                                         </template>

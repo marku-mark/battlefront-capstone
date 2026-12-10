@@ -7,11 +7,13 @@ use Illuminate\Support\Str;
 
 class ChatbotReplyWording
 {
-    private const GREETING = '(?<greeting>(?:hi|hello|hey)(?:\s+there)?|good (?:day|morning|afternoon|evening)|(?:kumusta|kamusta)(?:\s+(?:ka|kayo|kamo))?|magandang (?:araw|umaga|hapon|gabi)|maayong (?:buntag|adlaw|hapon|gabii|aga|gab[- ]i))(?:\s+(?:brother|bro|boss|po|sir|ma\x27am))?';
+    public const FOLLOW_UP_GREETING_COUNT = 3;
+
+    private const GREETING = '(?<greeting>(?:hi|hello|hey)(?:\s+(?:there|again))?|how are you(?: doing)?|good (?:day|morning|afternoon|evening)|(?:kumusta|kamusta)(?:\s+(?:ka|kayo|kamo))?|magandang (?:araw|umaga|hapon|gabi)|maayong (?:buntag|adlaw|hapon|gabii|aga|gab[- ]i))(?:\s+(?:brother|bro|boss|po|sir|ma\x27am))?';
 
     private const USE_CASE = 'school|classes|office work|work|gaming|video editing|streaming|programming|coding|pag-aaral|eskwela|trabaho';
 
-    public function social(string $question, string $language): ?string
+    public function thanks(string $question, string $language): ?string
     {
         $question = Str::squish(trim($question, " \t\r\n.!?"));
         if (preg_match('/^(?:thanks(?: a lot)?|thank you(?: so much)?|salamat(?: gid| po| kaayo)?|daghang salamat|maraming salamat)$/iu', $question)) {
@@ -22,6 +24,13 @@ class ChatbotReplyWording
                 default => "You're welcome.",
             };
         }
+
+        return null;
+    }
+
+    /** @return array{opening: string, invitation: string, type: 'general'|'time_of_day'|'check_in', period: 'day'|'morning'|'afternoon'|'evening'|null}|null */
+    public function greeting(string $question, string $language, int $greetingVariant): ?array
+    {
         $greeting = $this->greetingPhrase($question);
         if ($greeting === null) {
             return null;
@@ -32,8 +41,10 @@ class ChatbotReplyWording
             'good morning', 'magandang umaga', 'maayong buntag', 'maayong aga' => 'morning',
             'good afternoon', 'magandang hapon', 'maayong hapon' => 'afternoon',
             'good evening', 'magandang gabi', 'maayong gabii', 'maayong gab-i', 'maayong gab i' => 'evening',
-            default => $this->localGreetingPeriod(),
+            default => null,
         };
+        $checkIn = str_starts_with($greeting, 'how are you');
+        $type = $checkIn ? 'check_in' : ($period === null ? 'general' : 'time_of_day');
 
         [$openings, $prompt] = match ($language) {
             'tl' => [
@@ -54,7 +65,51 @@ class ChatbotReplyWording
             ],
         };
 
-        return $openings[$period].'! '.$prompt;
+        if ($greetingVariant > 0) {
+            [$opening, $prompt] = $this->followUpGreeting($language, $greetingVariant, $openings[$period] ?? null);
+        } elseif ($checkIn) {
+            $opening = match ($language) {
+                'tl' => 'Nandito po ako para tumulong.',
+                'ceb' => 'Andam ko motabang.',
+                'hil' => 'Ari ako para magbulig.',
+                default => "I'm here and ready to help.",
+            };
+        } else {
+            $period ??= $this->localGreetingPeriod();
+            $opening = $openings[$period].'!';
+        }
+
+        return ['opening' => $opening, 'invitation' => $prompt, 'type' => $type, 'period' => $period];
+    }
+
+    /** @return array{string, string} */
+    private function followUpGreeting(string $language, int $variant, ?string $timeGreeting): array
+    {
+        $replies = match ($language) {
+            'tl' => [
+                ['Hi po', 'Ano po ang hinahanap ninyo?'],
+                ['Hello po', 'Sabihin lang po ninyo kung ano ang kailangan ninyo.'],
+                ['Kumusta po', 'May gusto po ba kayong tingnan sa Battlefront?'],
+            ],
+            'ceb' => [
+                ['Kumusta', 'Unsay imong gipangita?'],
+                ['Hello', 'Isulti lang unsay imong kinahanglan.'],
+                ['Hi', 'Unsa man ang gusto nimong tan-awon sa Battlefront?'],
+            ],
+            'hil' => [
+                ['Kumusta', 'Ano ang ginapangita mo?'],
+                ['Hello', 'Hambala lang ko kon ano ang kinahanglan mo.'],
+                ['Hi', 'Ano ang gusto mo tan-awon sa Battlefront?'],
+            ],
+            default => [
+                ['Hey', 'What are you looking for today?'],
+                ['Hi there', 'Tell me what you’re shopping for or what you need help with.'],
+                ['Hello again', 'What would you like to check at Battlefront?'],
+            ],
+        };
+        [$opening, $prompt] = $replies[($variant - 1) % self::FOLLOW_UP_GREETING_COUNT];
+
+        return [($timeGreeting ?? $opening).'!', $prompt];
     }
 
     public function greetingLanguage(string $question, ?string $previous): ?string

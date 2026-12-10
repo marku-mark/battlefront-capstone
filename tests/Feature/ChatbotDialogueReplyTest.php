@@ -1,15 +1,108 @@
 <?php
 
 use App\Ai\Agents\ChatbotEvidenceAgent;
+use App\Ai\Agents\ChatbotGreetingAgent;
 use App\Ai\Agents\ChatbotUnderstandingAgent;
 use App\Ai\Agents\ChatbotValidationAgent;
 use App\Enums\ChatbotQueryCategory;
 use App\Models\Branch;
 use App\Models\Category;
+use App\Models\Order;
 use App\Models\Product;
+use App\Models\User;
 use App\Services\Chatbot\ChatbotPresentation;
+use GuzzleHttp\Exception\ConnectTimeoutException;
+use GuzzleHttp\Psr7\Request;
 use Illuminate\Support\Facades\Http;
 use Laravel\Ai\Exceptions\AiException;
+use Laravel\Ai\Exceptions\RateLimitedException;
+use Laravel\Ai\Prompts\AgentPrompt;
+
+test('both chatbot endpoints show reviewed greeting wording in the selected language', function (
+    string $language, string $message, string $opening, string $invitation, string $type, ?string $period,
+) {
+    config(['ai_integration.enabled' => true, 'ai_integration.model_led' => true, 'ai_integration.greeting_ai' => true,
+        'ai_integration.offline' => false, 'ai_integration.gemini.max_calls' => 3, 'battlefront.timezone' => 'Asia/Manila']);
+    $this->travelTo('2026-12-10 04:00:00 UTC');
+    Http::preventStrayRequests();
+    $context = ['language' => $language, 'type' => $type, 'period' => $period, 'first_turn' => true];
+    ChatbotGreetingAgent::fake(function (string $prompt) use ($context, $invitation): array {
+        expect(json_decode($prompt, true))->toBe($context);
+
+        return ['invitation' => $invitation];
+    })->preventStrayPrompts();
+    ChatbotValidationAgent::fake(function (string $prompt) use ($context, $invitation): array {
+        expect(json_decode($prompt, true))->toBe([...$context, 'invitation' => $invitation]);
+
+        return ['verdict' => 'approve', 'reason' => 'none'];
+    })->preventStrayPrompts();
+
+    foreach (['/chatbot' => '', '/api/v1/chatbot' => 'data.'] as $endpoint => $key) {
+        $this->postJson($endpoint, ['message' => $message])->assertOk()
+            ->assertJsonPath($key.'language', $language)
+            ->assertJsonPath($key.'source', 'gemini')
+            ->assertJsonPath($key.'message', $opening.' '.$invitation)
+            ->assertJsonPath($key.'presentation.intro', $opening.' '.$invitation)
+            ->assertJsonPath($key.'presentation.actions.0.kind', 'catalog')
+            ->assertJsonPath($key.'presentation.actions.1.kind', 'builder')
+            ->assertJsonPath($key.'presentation.actions.2.kind', 'branches');
+    }
+
+    ChatbotGreetingAgent::assertPromptedTimes(2);
+    ChatbotValidationAgent::assertPromptedTimes(2);
+    ChatbotGreetingAgent::assertPrompted(fn (AgentPrompt $prompt): bool => $prompt->timeout === 2);
+    ChatbotValidationAgent::assertPrompted(fn (AgentPrompt $prompt): bool => $prompt->timeout === 2);
+})->with([
+    ['en', 'How are you?', "I'm here and ready to help.", 'What can I help you with?', 'check_in', null],
+    ['tl', 'Kumusta po!', 'Magandang hapon po!', 'Ano po ang maitutulong ko sa inyo?', 'general', 'afternoon'],
+    ['ceb', 'Maayong buntag!', 'Maayong buntag!', 'Unsay akong ikatabang nimo?', 'time_of_day', 'morning'],
+    ['hil', 'Hello, reply in Hiligaynon.', 'Maayong hapon!', 'Ano ang mabulig ko sa imo?', 'general', 'afternoon'],
+]);
+
+test('a greeting uses the localized fallback when reviewed wording is unavailable', function (
+    string $condition, int $draftCalls, int $reviewCalls,
+) {
+    config([
+        'ai_integration.enabled' => $condition !== 'master flag off',
+        'ai_integration.model_led' => $condition !== 'model-led flag off',
+        'ai_integration.greeting_ai' => $condition !== 'greeting flag off',
+        'ai_integration.offline' => $condition === 'offline',
+        'ai_integration.gemini.max_calls' => $condition === 'budget too small' ? 1 : 3,
+        'ai_integration.gemini.enforce_project_limits' => $condition === 'project quota exhausted',
+        'ai_integration.gemini.requests_per_minute' => 1,
+    ]);
+    Http::preventStrayRequests();
+    ChatbotGreetingAgent::fake(fn (): array => match ($condition) {
+        'timeout' => throw new ConnectTimeoutException('Connection timed out', new Request('POST', 'https://example.test')),
+        'provider rate limit' => throw RateLimitedException::forProvider('gemini'),
+        'malformed draft' => ['invitation' => 'Visit https://example.com?'],
+        default => ['invitation' => 'What would you like help with?'],
+    })->preventStrayPrompts();
+    ChatbotValidationAgent::fake([match ($condition) {
+        'malformed review' => ['verdict' => 'approve'],
+        default => ['verdict' => 'reject', 'reason' => 'wrong_language'],
+    }])->preventStrayPrompts();
+
+    $this->postJson('/api/v1/chatbot', ['message' => 'Good morning!'])->assertOk()
+        ->assertJsonPath('data.source', 'fallback')
+        ->assertJsonPath('data.message', 'Good morning! How can I help you with Battlefront today?')
+        ->assertJsonPath('data.presentation.intro', 'Good morning! How can I help you with Battlefront today?');
+
+    ChatbotGreetingAgent::assertPromptedTimes($draftCalls);
+    ChatbotValidationAgent::assertPromptedTimes($reviewCalls);
+})->with([
+    ['master flag off', 0, 0],
+    ['model-led flag off', 0, 0],
+    ['greeting flag off', 0, 0],
+    ['offline', 0, 0],
+    ['budget too small', 0, 0],
+    ['project quota exhausted', 0, 0],
+    ['timeout', 1, 0],
+    ['provider rate limit', 1, 0],
+    ['malformed draft', 1, 0],
+    ['malformed review', 1, 1],
+    ['rejected review', 1, 1],
+]);
 
 test('general greetings follow Battlefront local time on web and mobile', function (string $language, string $message, array $openings) {
     config(['battlefront.timezone' => 'Asia/Manila', 'ai_integration.enabled' => true]);
@@ -46,6 +139,43 @@ test('a distinct greeting picks its language and keeps the time of day the custo
     ['Maayong   buntag!', 'ceb', 'Maayong buntag!'],
     ['Maayong aga!', 'hil', 'Maayong aga!'],
 ]);
+
+test('repeated greetings vary in the same conversation and a new chat starts fresh', function (string $language, string $firstMessage, string $opening, bool $mobile) {
+    config(['battlefront.timezone' => 'Asia/Manila', 'ai_integration.enabled' => false]);
+    $this->travelTo('2026-12-10 04:00:00 UTC');
+    if (! $mobile) {
+        $this->withSession([]);
+        $this->withCredentials()->withCookie(config('session.cookie'), session()->getId());
+    }
+    $endpoint = $mobile ? '/api/v1/chatbot' : '/chatbot';
+    $key = $mobile ? 'data.' : '';
+    $token = null;
+    $replies = [];
+    foreach ([$firstMessage, 'hey', 'hi', 'hi', 'hi'] as $message) {
+        $reply = $this->postJson($endpoint, ['message' => $message, 'context_token' => $token])->assertOk()
+            ->assertJsonPath($key.'language', $language);
+        $token = $reply->json($key.'context_token');
+        $replies[] = $reply->json($key.'message');
+        $this->travel(61)->seconds();
+    }
+
+    expect($replies[0])->toStartWith($opening);
+    expect(array_unique(array_slice($replies, 0, 4)))->toHaveCount(4);
+    expect($replies[4])->toBe($replies[1]);
+    $this->postJson($endpoint, ['message' => $firstMessage])->assertOk()
+        ->assertJsonPath($key.'message', $replies[0]);
+})->with([
+    'English' => ['en', 'hey bro', 'Good afternoon!', false],
+    'Tagalog' => ['tl', 'Kumusta po!', 'Magandang hapon po!', true],
+    'Cebuano' => ['ceb', 'Hello! Reply in Cebuano.', 'Maayong hapon!', true],
+    'Hiligaynon' => ['hil', 'Hello! Reply in Hiligaynon.', 'Maayong hapon!', false],
+]);
+
+test('a standalone check-in gets a conversational reply', function () {
+    $reply = $this->postJson('/chatbot', ['message' => 'How are you doing?'])->assertOk();
+
+    expect($reply->json('message'))->toStartWith("I'm here and ready to help.");
+});
 
 test('greetings respect the current conversation language and explicit changes', function () {
     $this->travelTo('2026-12-10 04:00:00 UTC');
@@ -105,13 +235,32 @@ test('capability questions get a local overview and the same shortcuts on web an
 ]);
 
 test('a private order question with a greeting still uses the order support flow', function () {
-    config(['ai_integration.enabled' => false]);
+    config(['ai_integration.enabled' => true, 'ai_integration.model_led' => true, 'ai_integration.greeting_ai' => true]);
+    Http::preventStrayRequests();
+    ChatbotGreetingAgent::fake()->preventStrayPrompts();
 
     $response = $this->postJson('/api/v1/chatbot', ['message' => 'Hi, can you help me check my order?'])
         ->assertOk()
         ->assertJsonPath('data.retain_in_browser', false);
 
     expect(array_column($response->json('data.presentation.actions'), 'kind'))->not->toContain('catalog', 'builder', 'branches');
+    ChatbotGreetingAgent::assertNeverPrompted();
+});
+
+test('a standalone greeting inside a private order conversation stays local', function () {
+    config(['ai_integration.enabled' => true, 'ai_integration.model_led' => true, 'ai_integration.greeting_ai' => true]);
+    Http::preventStrayRequests();
+    ChatbotGreetingAgent::fake()->preventStrayPrompts();
+    $customer = User::factory()->customer()->create();
+    $order = Order::factory()->for($customer)->create();
+    $this->withToken($customer->createToken('Phone')->plainTextToken);
+
+    $status = $this->postJson('/api/v1/chatbot', ['message' => 'Status of '.$order->reference])
+        ->assertOk()->assertJsonPath('data.retain_in_browser', false);
+    $greeting = $this->postJson('/api/v1/chatbot', ['message' => 'Hello!', 'context_token' => $status->json('data.context_token')])
+        ->assertOk()->assertJsonPath('data.source', 'fallback')->assertJsonPath('data.retain_in_browser', false);
+    expect($greeting->json('data.presentation.actions'))->toBe([]);
+    ChatbotGreetingAgent::assertNeverPrompted();
 });
 
 test('web and mobile replies use the same finalized presentation text', function (string $question) {
@@ -168,7 +317,9 @@ test('shopping replies narrow a search across a greeting budget use and correcti
     }
     $thanks = $send('Thank you!', $first->json($key.'context_token'))
         ->assertJsonPath($key.'message', "You're welcome.");
-    $budget = $send('30k', $thanks->json($key.'context_token'))
+    $this->travel(61)->seconds();
+    $greeting = $send('Hey again', $thanks->json($key.'context_token'));
+    $budget = $send('30k', $greeting->json($key.'context_token'))
         ->assertJsonPath($key.'presentation.intro', 'What will you mainly use it for?')
         ->assertJsonCount(0, $key.'presentation.products');
     $use = $send('for school', $budget->json($key.'context_token'))
@@ -276,20 +427,28 @@ test('an empty search offers a verified next move and a new topic clears the sho
 
 test('an understanding failure still starts a live catalog search and accepts a budget answer', function () {
     config(['ai_integration.enabled' => true, 'ai_integration.model_led' => true, 'ai_integration.full_catalog_pipeline' => false,
+        'ai_integration.greeting_ai' => true, 'ai_integration.offline' => false,
         'ai_integration.gemini.max_calls' => 3, 'ai_integration.gemini.tokens_per_minute' => 30000, 'scout.driver' => 'null']);
     Product::factory()->for(Category::factory()->create(['name' => 'Laptops & Desktops']))->available()->create([
         'name' => 'LAPTOP Atlas Study', 'price' => 18000, 'discount_price' => null,
     ]);
     ChatbotUnderstandingAgent::fake(fn () => throw new AiException)->preventStrayPrompts();
     ChatbotEvidenceAgent::fake()->preventStrayPrompts();
+    ChatbotGreetingAgent::fake([['invitation' => 'What would you like help with?']])->preventStrayPrompts();
+    ChatbotValidationAgent::fake([['verdict' => 'approve', 'reason' => 'none']])->preventStrayPrompts();
 
-    $reply = $this->postJson('/api/v1/chatbot', ['message' => 'Can you help me find a laptop?'])->assertOk()
+    $reply = $this->postJson('/api/v1/chatbot', ['message' => 'Hi, can you help me find a laptop?'])->assertOk()
         ->assertJsonPath('data.source', 'fallback')
         ->assertJsonCount(0, 'data.presentation.products');
     expect($reply->json('data.message'))->toContain('What’s your budget');
-    $this->postJson('/api/v1/chatbot', ['message' => '20k', 'context_token' => $reply->json('data.context_token')])->assertOk()
+    ChatbotGreetingAgent::assertNeverPrompted();
+    $greeting = $this->postJson('/api/v1/chatbot', ['message' => 'Hey again', 'context_token' => $reply->json('data.context_token')])->assertOk()
+        ->assertJsonPath('data.source', 'gemini')
+        ->assertJsonPath('data.presentation.actions', []);
+    $this->postJson('/api/v1/chatbot', ['message' => '20k', 'context_token' => $greeting->json('data.context_token')])->assertOk()
         ->assertJsonPath('data.presentation.intro', 'What will you mainly use it for?')
         ->assertJsonCount(0, 'data.presentation.products');
     ChatbotUnderstandingAgent::assertPromptedTimes(1);
     ChatbotEvidenceAgent::assertNeverPrompted();
+    ChatbotGreetingAgent::assertPromptedTimes(1);
 });

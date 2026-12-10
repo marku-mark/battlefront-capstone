@@ -204,6 +204,17 @@ test('legacy context upgrades to durable storage and disabling memory rejects du
     expect($tokens->decode($durable, 'web:a:guest'))->toBe([]);
 });
 
+test('greeting variation survives the conversation token without entering durable memory', function () {
+    $chat = app(ChatbotConversation::class);
+    $first = $chat->respond('Hey bro', null, null, 'web:greetings');
+    $followUp = $chat->respond('Hey bro', null, $first['context_token'], 'web:greetings');
+    $third = $chat->respond('Hey bro', null, $followUp['context_token'], 'web:greetings');
+
+    expect(array_unique([$first['message'], $followUp['message'], $third['message']]))->toHaveCount(3);
+    $stored = json_decode(Crypt::decryptString(DB::table('chatbot_conversations')->sole()->state), true, flags: JSON_THROW_ON_ERROR);
+    expect($stored)->not->toHaveKey('greeting_variant');
+});
+
 test('corrupt persisted state fails closed without disclosing ciphertext or history', function () {
     $tokens = app(ChatbotConversationToken::class);
     $token = $tokens->encode(['active' => 'product'], 'web:a:guest');

@@ -18,15 +18,18 @@ class ChatbotConversationToken
     public function encode(array $state, string $subject, bool $persist = true): string
     {
         unset($state['last_question']);
-        if ($persist && $this->memory->enabled($subject) && $this->memory->canPersist($state)) {
+        $durableState = $state;
+        unset($durableState['greeting_variant']);
+        if ($persist && $this->memory->enabled($subject) && $this->memory->canPersist($durableState)) {
             try {
-                $reference = $this->memory->save($state, $subject);
+                $reference = $this->memory->save($durableState, $subject);
 
                 return Crypt::encryptString(json_encode([
                     'version' => 2,
                     'subject' => hash('sha256', $subject),
                     'expires_at' => now()->addMinutes(15)->timestamp,
                     'state' => $reference ?? [],
+                    'greeting_variant' => $state['greeting_variant'] ?? null,
                 ], JSON_THROW_ON_ERROR));
             } catch (QueryException) {
                 Log::warning('Chatbot memory unavailable', ['operation' => 'write']);
@@ -45,7 +48,7 @@ class ChatbotConversationToken
             return $token;
         }
 
-        $envelope['state'] = array_intersect_key($state, array_flip(['active', 'language', 'language_preference']));
+        $envelope['state'] = array_intersect_key($state, array_flip(['active', 'language', 'language_preference', 'greeting_variant']));
 
         return Crypt::encryptString(json_encode($envelope, JSON_THROW_ON_ERROR));
     }
@@ -63,6 +66,9 @@ class ChatbotConversationToken
                 ? $this->memory->load($payload['state'], $subject)
                 : $payload['state'];
             unset($state['last_question']);
+            if ($payload['version'] === 2 && $state !== [] && is_int($payload['greeting_variant'] ?? null)) {
+                $state['greeting_variant'] = $payload['greeting_variant'];
+            }
 
             return $state;
         } catch (QueryException) {

@@ -5,6 +5,7 @@ namespace App\Services\Chatbot;
 use App\Actions\Chatbot\CategorizeChatbotQuery;
 use App\Actions\Chatbot\ClassifyChatbotInquiry;
 use App\Ai\Agents\ChatbotEvidenceAgent;
+use App\Ai\Agents\ChatbotGreetingAgent;
 use App\Ai\Agents\ChatbotIntentAgent;
 use App\Ai\Agents\ChatbotMultipartAnswerAgent;
 use App\Ai\Agents\ChatbotMultipartUnderstandingAgent;
@@ -192,6 +193,70 @@ class ChatbotAiAdapter
     public function beginTurn(): void
     {
         app(ChatbotProviderBudget::class)->reset();
+    }
+
+    /**
+     * @param  'general'|'time_of_day'|'check_in'  $type
+     * @param  'day'|'morning'|'afternoon'|'evening'|null  $period
+     */
+    public function greetingInvitation(string $language, string $type, ?string $period, bool $firstTurn): ?string
+    {
+        if (! $this->providerEnabled() || ! config('ai_integration.model_led') || ! config('ai_integration.greeting_ai')
+            || ! in_array($language, ['en', 'tl', 'ceb', 'hil'], true)) {
+            return null;
+        }
+
+        $budget = app(ChatbotProviderBudget::class);
+        $context = ['language' => $language, 'type' => $type, 'period' => $period, 'first_turn' => $firstTurn];
+        $stage = 'generation';
+        $started = hrtime(true);
+        try {
+            $draft = $budget->remainingSeconds() >= 4
+                ? $this->promptWithFallback(
+                    new ChatbotGreetingAgent, json_encode($context, JSON_THROW_ON_ERROR), 'response', 2, fundReview: true, maxTurnAttempts: 2,
+                )
+                : null;
+            $invitation = $draft instanceof StructuredAgentResponse && array_keys($draft->structured) === ['invitation']
+                ? $draft->structured['invitation'] : null;
+            if (! is_string($invitation) || ! preg_match('/\A\p{L}[\p{L}\p{M} ,\x{27}\x{2019}-]{0,118}\?\z/u', $invitation)) {
+                $reason = $draft === null ? 'budget_exhausted' : 'invalid_draft';
+                $this->recordStage($budget, $stage, $started, null, $reason);
+                app(ChatbotFailureTrace::class)->record($draft === null ? 'budget_exhausted' : 'validation_failed', $stage);
+
+                return null;
+            }
+            $this->recordStage($budget, $stage, $started, null);
+
+            $stage = 'validation';
+            $started = hrtime(true);
+            $review = $this->promptWithFallback(
+                new ChatbotValidationAgent(greeting: true),
+                json_encode([...$context, 'invitation' => $invitation], JSON_THROW_ON_ERROR),
+                'validation',
+                2,
+                maxTurnAttempts: 2,
+            );
+            $verdict = $review instanceof StructuredAgentResponse ? $review->structured : [];
+            if (count($verdict) !== 2 || ($verdict['verdict'] ?? null) !== 'approve' || ($verdict['reason'] ?? null) !== 'none') {
+                $reason = $review === null ? 'budget_exhausted' : 'invalid_review';
+                $this->recordStage($budget, $stage, $started, null, $reason);
+                app(ChatbotFailureTrace::class)->record($review === null ? 'budget_exhausted' : 'validation_failed', $stage);
+
+                return null;
+            }
+
+            $this->recordStage($budget, $stage, $started, null);
+            $budget->recordSuccess();
+
+            return $invitation;
+        } catch (Throwable $exception) {
+            $failure = $this->failureDetails($exception);
+            $budget->recordFailure();
+            $this->recordStage($budget, $stage, $started, null, $failure['failure']);
+            app(ChatbotFailureTrace::class)->record($failure['failure'], $stage);
+
+            return null;
+        }
     }
 
     /** @param array<string, mixed> $context
@@ -452,11 +517,11 @@ class ChatbotAiAdapter
         return $name;
     }
 
-    private function promptWithFallback(ChatbotUnderstandingAgent|ChatbotEvidenceAgent|ChatbotIntentAgent|ChatbotValidationAgent|ChatbotResponseAgent $agent, string $prompt, string $role, int $timeout, int $downstreamCalls = 0, bool $fundReview = false, bool $singleAttempt = false): ?AgentResponse
+    private function promptWithFallback(ChatbotUnderstandingAgent|ChatbotEvidenceAgent|ChatbotGreetingAgent|ChatbotIntentAgent|ChatbotValidationAgent|ChatbotResponseAgent $agent, string $prompt, string $role, int $timeout, int $downstreamCalls = 0, bool $fundReview = false, ?int $maxTurnAttempts = null): ?AgentResponse
     {
         $primary = (string) config('ai_integration.gemini.model');
         $models = [$primary];
-        $allowFallback = ! $singleAttempt && config('ai_integration.gemini.fallback_enabled');
+        $allowFallback = $maxTurnAttempts === null && config('ai_integration.gemini.fallback_enabled');
         if ($allowFallback) {
             foreach ((array) config('ai_integration.gemini.fallback_models', []) as $model) {
                 if (in_array($model, ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite'], true)) {
@@ -483,7 +548,7 @@ class ChatbotAiAdapter
             $reserved = match (true) {
                 $attempted => $budget->reserveRetry($input, $downstreamCalls, $model),
                 $fundReview => $budget->reserveGrounded($input, $model),
-                default => $budget->reserve($input, $model, $singleAttempt ? 1 : null),
+                default => $budget->reserve($input, $model, $maxTurnAttempts),
             };
             if (! $reserved) {
                 break;
@@ -575,7 +640,7 @@ class ChatbotAiAdapter
                 'scope',
                 min($agent->timeout(), config('ai_integration.adaptive') ? 4 : $agent->timeout(), $budget->remainingSeconds()),
                 $requiresReviewedDraft ? 2 : 0,
-                singleAttempt: ! $extendedTurn && (int) config('ai_integration.gemini.max_calls', 1) === 1,
+                maxTurnAttempts: ! $extendedTurn && (int) config('ai_integration.gemini.max_calls', 1) === 1 ? 1 : null,
             );
             $providerMs = (int) ((hrtime(true) - $providerStarted) / 1_000_000);
             if ($response === null) {
@@ -649,7 +714,7 @@ class ChatbotAiAdapter
         $started = hrtime(true);
 
         try {
-            $response = $this->promptWithFallback($agent, $preparedPrompt, 'response', $timeout, singleAttempt: true);
+            $response = $this->promptWithFallback($agent, $preparedPrompt, 'response', $timeout, maxTurnAttempts: 1);
             if ($response === null) {
                 app(ChatbotFailureTrace::class)->record('budget_exhausted', 'generation');
 

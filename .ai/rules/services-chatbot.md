@@ -89,3 +89,6 @@ When a pending shopping request receives a price update plus the same recognized
 
 ## Disambiguate CPU and AIO at the chatbot boundary
 Ask what bare CPU or AIO means before model-led or deterministic retrieval, preserving public constraints in the expiring choice context. Explicit product types, exact models and accessories bypass this prompt. System units are a chatbot subtype of Laptops & Desktops, and the ordinary catalog CPU query still maps to Processor.
+
+## Keep AI greeting wording behind local recognition
+For web and mobile, Laravel recognizes standalone greetings and owns the opening, language, time, shortcuts, and conversation state. The default-off greeting AI path may send only resolved language, greeting type, period, and whether this is the first turn. A generated invitation requires review under the shared Gemini budget. Private order context and greetings accompanying a support request stay on their existing paths.

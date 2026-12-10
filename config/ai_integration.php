@@ -4,6 +4,7 @@ return [
     'offline' => false,
     'full_catalog_pipeline' => env('CHATBOT_FULL_CATALOG_PIPELINE', false),
     'model_led' => env('CHATBOT_MODEL_LED_ENABLED', false),
+    'greeting_ai' => env('CHATBOT_GREETING_AI_ENABLED', false),
     'multipart' => env('CHATBOT_MULTIPART_ENABLED', false),
     'dialogue_repair' => env('CHATBOT_DIALOGUE_REPAIR_ENABLED', false),
     'adaptive' => env('CHATBOT_ADAPTIVE_PIPELINE', false),
