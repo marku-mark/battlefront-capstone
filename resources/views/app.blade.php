@@ -9,7 +9,7 @@
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
 
-        <script data-guest-appearance>
+        <script data-guest-appearance nonce="{{ Vite::cspNonce() }}">
             if (document.documentElement.dataset.authenticated !== 'true') {
                 let appearance = 'light';
                 try {
@@ -21,7 +21,7 @@
         </script>
 
         {{-- Inline style to set the HTML background color based on our theme in app.css --}}
-        <style>
+        <style nonce="{{ Vite::cspNonce() }}">
             html {
                 background-color: #faf7f4;
                 color-scheme: light;

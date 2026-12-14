@@ -1097,7 +1097,7 @@ async function openBrowser(t, { built = true } = {}) {
                         end,
                 );
             const observedHtml = html.replace(
-                /(<script data-guest-appearance>[\s\S]*?)(<\/script>)/,
+                /(<script data-guest-appearance\b[^>]*>[\s\S]*?)(<\/script>)/,
                 '$1 window.appearanceBeforeApp = document.documentElement.classList.contains("dark"); $2',
             );
             assert.notEqual(

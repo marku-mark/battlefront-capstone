@@ -50,6 +50,7 @@ test('order staff can reprint the original sale with saved amounts after a retur
         ->assertInertia(fn (Assert $page) => $page->where('order.can_print_sales_transaction', true));
 
     $url = route('administration.orders.sales-transaction.print', $order);
+    config(['security.csp_enforce' => true]);
     $response = $this->get($url)->assertOk()
         ->assertHeader('Cache-Control', 'no-store, private')
         ->assertSeeInOrder([
@@ -58,6 +59,8 @@ test('order staff can reprint the original sale with saved amounts after a retur
             'Original total paid', '₱300.00',
         ])
         ->assertSee('window.print()', false)
+        ->assertSee('data-print-document', false)
+        ->assertDontSee('onclick=', false)
         ->assertDontSee('Keyboard <Original>', false)
         ->assertDontSee('Renamed in the catalog')
         ->assertDontSee('Private address for delivery')
@@ -65,7 +68,11 @@ test('order staff can reprint the original sale with saved amounts after a retur
         ->assertDontSee($order->payment_proof_path)
         ->assertDontSee('₱91.00');
 
-    expect($this->get($url)->assertOk()->getContent())->toBe($response->getContent());
+    preg_match("/script-src [^;]*'nonce-([a-zA-Z0-9]+)'/", $response->headers->get('Content-Security-Policy'), $matches);
+    $response->assertSee('<script nonce="'.$matches[1].'">', false);
+
+    $stripNonce = static fn (string $html): string => preg_replace('/ nonce="[a-zA-Z0-9]+"/', '', $html);
+    expect($stripNonce($this->get($url)->assertOk()->getContent()))->toBe($stripNonce($response->getContent()));
     $this->assertDatabaseCount('sales', 1);
     expect($sale->fresh()->getAttributes())->toBe($sale->getAttributes());
 });

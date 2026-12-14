@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <title>Battlefront Computer Trading - Shipment records</title>
-    <style>
+    <style nonce="{{ Vite::cspNonce() }}">
         body { font-family: DejaVu Sans, sans-serif; font-size: 8px; color: #222; }
         h1 { font-size: 18px; } p { margin: 4px 0; }
         table { width: 100%; border-collapse: collapse; table-layout: fixed; }
@@ -20,7 +20,7 @@
 </head>
 <body>
 @if ($print)
-    <div class="print-controls"><button type="button" onclick="window.print()">Print</button><p>Choose a printer or save as PDF in your browser's print dialog.</p></div>
+    <div class="print-controls"><button type="button" data-print-document>Print</button><p>Choose a printer or save as PDF in your browser's print dialog.</p></div>
 @endif
 <h1>Battlefront Computer Trading - Shipment records</h1>
 <p>Generated: {{ $generatedAt }} | {{ count($rows) }} matching records</p>
@@ -44,5 +44,8 @@
     @endforelse
     </tbody>
 </table>
+@if ($print ?? false)
+    <x-print-document-script />
+@endif
 </body>
 </html>

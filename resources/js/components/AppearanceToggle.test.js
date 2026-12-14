@@ -546,7 +546,7 @@ test('guest server rendering reserves the switch space until mounting to avoid h
 const earlyThemeScript = readFileSync(
     new URL('../../views/app.blade.php', import.meta.url),
     'utf8',
-).match(/<script data-guest-appearance>([\s\S]*?)<\/script>/)[1];
+).match(/<script data-guest-appearance\b[^>]*>([\s\S]*?)<\/script>/)[1];
 for (const preference of [undefined, 'system', 'invalid', 'light', 'dark']) {
     test(`head initialization applies guest ${preference} before application code`, () => {
         const classes = new Set();

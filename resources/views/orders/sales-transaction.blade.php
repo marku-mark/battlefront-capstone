@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Sales Transaction {{ $reference }}</title>
-    <style>
+    <style nonce="{{ Vite::cspNonce() }}">
         @page { size: A4; margin: 14mm; }
 
         body {
@@ -60,7 +60,7 @@
     @php($money = fn (string $amount): string => '₱'.number_format((float) $amount, 2))
     <main>
         <div class="print-controls">
-            <button type="button" onclick="window.print()">Print</button>
+            <button type="button" data-print-document>Print</button>
         </div>
         <header>
             <p>Battlefront Computer Trading</p>
@@ -108,5 +108,6 @@
             </tbody>
         </table>
     </main>
+    <x-print-document-script />
 </body>
 </html>

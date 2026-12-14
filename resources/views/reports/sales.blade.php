@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Battlefront Computer Trading Sales Report</title>
-    <style>
+    <style nonce="{{ Vite::cspNonce() }}">
         @page { size: A4 portrait; margin: 18mm 15mm; }
         body { font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 10pt; line-height: 1.5; color: #111318; background: white; }
         main { max-width: 180mm; margin: 0 auto; }
@@ -124,12 +124,7 @@
     <p class="note">Sales counts identify distinct sales per product or category; adding these counts can count a sale more than once. Classification and product names reflect current catalog records.</p>
 </main>
 @if ($print)
-    <script>
-        window.addEventListener('load', async () => {
-            if (document.fonts) await document.fonts.ready;
-            window.print();
-        }, { once: true });
-    </script>
+    <x-print-document-script :auto="true" />
 @endif
 </body>
 </html>

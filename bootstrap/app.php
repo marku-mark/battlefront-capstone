@@ -5,6 +5,7 @@ use App\Http\Middleware\EnforceActiveAccount;
 use App\Http\Middleware\EnforceVerifiedEmail;
 use App\Http\Middleware\HandleAppearance;
 use App\Http\Middleware\HandleInertiaRequests;
+use App\Http\Middleware\HardenHttpResponses;
 use App\Http\Middleware\ResolveGuestRecommendationProfile;
 use Illuminate\Cookie\Middleware\EncryptCookies as FrameworkEncryptCookies;
 use Illuminate\Foundation\Application;
@@ -22,6 +23,8 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->append(HardenHttpResponses::class);
+
         $middleware->web(
             replace: [
                 FrameworkEncryptCookies::class => EncryptCookies::class,
